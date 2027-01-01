@@ -78,20 +78,25 @@ const GPX_VISIBLE_AT_SELECTED_TIME = `NOT EXISTS (
           ) = 'gpx_import_deleted'
         )`
 
-/** Builds the deterministic metadata snapshot and first bounded exact-track page for data known at T. */
-function readMissionReplayState(database, input, archiveSessionDirectory) {
+/**
+ * Builds the deterministic metadata snapshot and first bounded exact-track page for data known at T.
+ * A caller reading every page in one transaction can share one object index between the reads.
+ */
+function readMissionReplayState(database, input, archiveSessionDirectory, objectIndex) {
+  assertReplayObjectIndexPinned(database, objectIndex)
   assertLegacyEventProvenanceReady(database, input?.missionId)
-  return database.transaction(() => readMissionReplayStateWithinSnapshot(database, input, archiveSessionDirectory))()
+  return database.transaction(() =>
+    readMissionReplayStateWithinSnapshot(database, input, archiveSessionDirectory, objectIndex))()
 }
 
 /** Builds replay state while the caller-owned SQLite read transaction pins one WAL snapshot. */
-function readMissionReplayStateWithinSnapshot(database, input, archiveSessionDirectory) {
+function readMissionReplayStateWithinSnapshot(database, input, archiveSessionDirectory, objectIndex) {
   const baseInput = normalizeReplayInput(input)
   const normalized = {
     ...baseInput,
     replayGeneration: readMissionReplayGeneration(database, baseInput.missionId),
   }
-  const objectResult = readObjectRows(database, normalized, 0, archiveSessionDirectory)
+  const objectResult = readObjectRows(database, normalized, 0, archiveSessionDirectory, objectIndex)
   const trackResult = readTrackRows(database, normalized, null)
   const staticGpxEvidence = readStaticGpxEvidence(database, normalized)
   const outingFilterPage = readMissionReplayFilterPageWithinSnapshot(database, {
@@ -289,13 +294,15 @@ function readMissionGroupMembership(database, input) {
 }
 
 /** Reads one bounded reconstructed-object page without sending unbounded state to main. */
-function readMissionReplayObjectChunk(database, input, archiveSessionDirectory) {
+function readMissionReplayObjectChunk(database, input, archiveSessionDirectory, objectIndex) {
+  assertReplayObjectIndexPinned(database, objectIndex)
   assertLegacyEventProvenanceReady(database, input?.missionId)
-  return database.transaction(() => readMissionReplayObjectChunkWithinSnapshot(database, input, archiveSessionDirectory))()
+  return database.transaction(() =>
+    readMissionReplayObjectChunkWithinSnapshot(database, input, archiveSessionDirectory, objectIndex))()
 }
 
 /** Reads an object page while the caller-owned SQLite read transaction pins one WAL snapshot. */
-function readMissionReplayObjectChunkWithinSnapshot(database, input, archiveSessionDirectory) {
+function readMissionReplayObjectChunkWithinSnapshot(database, input, archiveSessionDirectory, objectIndex) {
   const baseInput = normalizeReplayInput(input)
   const currentGeneration = readMissionReplayGeneration(database, baseInput.missionId)
   if (!Number.isSafeInteger(input.replayGeneration) || input.replayGeneration < 0) {
@@ -310,7 +317,7 @@ function readMissionReplayObjectChunkWithinSnapshot(database, input, archiveSess
   }
   const cursor = normalizeReplayObjectCursor(input.objectCursor)
   const offset = cursor?.offset ?? 0
-  const result = readObjectRows(database, normalized, offset, archiveSessionDirectory)
+  const result = readObjectRows(database, normalized, offset, archiveSessionDirectory, objectIndex)
   if (cursor !== null && (cursor.replayGeneration !== currentGeneration
     || cursor.eligibleObjectCount !== result.totalObjectCount)) {
     throw new Error('Mission replay evidence changed while paging. Re-seek the selected time.')
@@ -385,32 +392,104 @@ function hasMissionReplayEvidenceChanged(database, input) {
   })()
 }
 
-function readObjectRows(database, input, offset, archiveSessionDirectory) {
+/**
+ * Creates an empty index of the winning object versions for one Replay request.
+ * The first read fills it and later pages reuse it, so paging N objects ranks
+ * their history once instead of once per page. It holds row identities only;
+ * each page still reads its own evidence from the store [DON-526].
+ */
+function createReplayObjectIndex() {
+  return { contents: null }
+}
+
+/** Refuses a shared index unless the caller's own transaction pins one snapshot across every page. */
+function assertReplayObjectIndexPinned(database, objectIndex) {
+  if (objectIndex !== undefined && !database.inTransaction) {
+    throw new Error('Mission replay object index needs one pinned database snapshot.')
+  }
+}
+
+/** Ranks the object versions known at the selected time, so that rank 1 is the one Replay shows. */
+function rankedObjectVersionsCte(input, columns) {
+  return `WITH ranked AS (
+    SELECT ${columns}, ROW_NUMBER() OVER (
+      PARTITION BY object_type, object_id
+      ${orderObjectVersions(input)}
+    ) AS replay_rank
+    FROM mission_object_versions
+    WHERE mission_id = ? AND recorded_at <= ? AND effective_at <= ?
+  )`
+}
+
+/** Counts the objects of each type known at the selected time. */
+function readObjectTotals(database, input) {
   const totals = database.prepare(`SELECT object_type, COUNT(*) AS count FROM (
     SELECT object_type, object_id FROM mission_object_versions
     WHERE mission_id = ? AND recorded_at <= ? AND effective_at <= ?
     GROUP BY object_type, object_id
   ) GROUP BY object_type ORDER BY object_type ASC`)
     .all(input.missionId, input.selectedTime, input.selectedTime)
-  const objectTypeCounts = Object.fromEntries(totals.map((row) => [row.object_type, Number(row.count)]))
-  const totalObjectCount = totals.reduce((sum, row) => sum + Number(row.count), 0)
-  const rows = database.prepare(`WITH ranked AS (
-    SELECT *, ROW_NUMBER() OVER (
-      PARTITION BY object_type, object_id
-      ${orderObjectVersions(input)}
-    ) AS replay_rank
-    FROM mission_object_versions
-    WHERE mission_id = ? AND recorded_at <= ? AND effective_at <= ?
-  )
+  return {
+    objectTypeCounts: Object.fromEntries(totals.map((row) => [row.object_type, Number(row.count)])),
+    totalObjectCount: totals.reduce((sum, row) => sum + Number(row.count), 0),
+  }
+}
+
+/** Fills a shared index on first use, and refuses to answer a different request from it. */
+function readReplayObjectIndex(database, input, objectIndex) {
+  if (objectIndex.contents === null) {
+    objectIndex.contents = {
+      database,
+      missionId: input.missionId,
+      selectedTime: input.selectedTime,
+      replayGeneration: input.replayGeneration,
+      versionOrder: input.versionOrder,
+      totals: readObjectTotals(database, input),
+      rowIds: database.prepare(`${rankedObjectVersionsCte(input, 'rowid AS version_rowid, object_type, object_id')}
+        SELECT version_rowid FROM ranked WHERE replay_rank = 1
+        ORDER BY object_type ASC, object_id ASC`).pluck()
+        .all(input.missionId, input.selectedTime, input.selectedTime),
+    }
+  }
+  const { contents } = objectIndex
+  if (contents.database !== database || contents.missionId !== input.missionId
+    || contents.selectedTime !== input.selectedTime
+    || contents.replayGeneration !== input.replayGeneration
+    || contents.versionOrder !== input.versionOrder) {
+    throw new Error('Mission replay object index belongs to a different request.')
+  }
+  return contents
+}
+
+/** Reads one page of indexed versions in index order, failing if any indexed row is missing. */
+function readIndexedObjectRows(database, rowIds) {
+  if (rowIds.length === 0) return []
+  const rowsById = new Map(database.prepare(`SELECT rowid AS version_rowid, * FROM mission_object_versions
+    WHERE rowid IN (${rowIds.map(() => '?').join(', ')})`).all(...rowIds)
+    .map((row) => [row.version_rowid, row]))
+  return rowIds.map((rowId) => {
+    const row = rowsById.get(rowId)
+    if (row === undefined) throw new Error('Mission replay object evidence changed while paging.')
+    return row
+  })
+}
+
+/** Reads one bounded page of the object versions Replay shows at the selected time. */
+function readObjectRows(database, input, offset, archiveSessionDirectory, objectIndex) {
+  const indexed = objectIndex === undefined ? null : readReplayObjectIndex(database, input, objectIndex)
+  const { objectTypeCounts, totalObjectCount } = indexed?.totals ?? readObjectTotals(database, input)
+  const rows = indexed !== null
+    ? readIndexedObjectRows(database, indexed.rowIds.slice(offset, offset + input.objectLimit))
+    : database.prepare(`${rankedObjectVersionsCte(input, '*')}
   SELECT * FROM ranked WHERE replay_rank = 1
   ORDER BY object_type ASC, object_id ASC
   LIMIT ? OFFSET ?`).all(
-    input.missionId,
-    input.selectedTime,
-    input.selectedTime,
-    input.objectLimit,
-    offset,
-  )
+      input.missionId,
+      input.selectedTime,
+      input.selectedTime,
+      input.objectLimit,
+      offset,
+    )
   let summarizedObjectCount = 0
   const objects = rows.map((row) => {
     const { parsed, serialized } = replayVersionForRead(row, archiveSessionDirectory)
@@ -1509,6 +1588,7 @@ module.exports = {
   EARLIER_RECORDED_TIME_ORDER,
   MAX_REPLAY_TRACK_LIMIT,
   MAX_REPLAY_OBJECT_LIMIT,
+  createReplayObjectIndex,
   missionLifecycleStateFromEventType,
   normalizeReplayInput,
   normalizeReplayWorkerQuery,
