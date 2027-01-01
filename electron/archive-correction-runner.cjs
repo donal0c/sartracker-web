@@ -27,6 +27,9 @@ const FAILURE_CODES = new Set([
   'ARCHIVE_REHYDRATE_SNAPSHOT_UNAVAILABLE',
 ])
 
+// What may have stopped a restore whose recovery then failed as well.
+const FIRST_FAILURE_CODES = new Set([...FAILURE_CODES, 'ARCHIVE_DISK_FULL'])
+
 /** Starts one correction in an Electron-injected, cwd-confined utility process. */
 function startArchiveCorrectionWorker(input) {
   const request = normalizeRequest(input)
@@ -128,7 +131,13 @@ function startArchiveCorrectionWorker(input) {
           const code = FAILURE_CODES.has(message.code)
             ? message.code
             : 'ARCHIVE_REHYDRATE_FAILED'
-          rejectOnce(createFailure(code))
+          const failure = createFailure(code)
+          if (message.firstFailureCode !== undefined) {
+            failure.firstFailureCode = FIRST_FAILURE_CODES.has(message.firstFailureCode)
+              ? message.firstFailureCode
+              : 'ARCHIVE_REHYDRATE_FAILED'
+          }
+          rejectOnce(failure)
           reapAfterTerminal()
           return
         }
@@ -267,6 +276,7 @@ function normalizeRequest(input) {
 function serializeRequest(request) {
   return Object.freeze({
     databaseName: path.basename(request.databasePath),
+    databaseDirectory: path.dirname(request.databasePath),
     snapshotPath: request.snapshotPath,
     missionId: request.missionId,
     archiveId: request.archiveId,

@@ -9,6 +9,7 @@ const {
 const {
   correctionPhotoRecordsMatch,
   hasValidRelocationLedger,
+  provesPreviousFolders,
   parseBoundedEventAuthority,
 } = require('./archive-correction-unlock-event.cjs')
 const {
@@ -458,8 +459,11 @@ function readTerminalArchiveSupplementSequence(database, missionId, terminal, te
     boundary.eventRowid,
   )
   // Nothing after this compares the photos of that earlier restore, so its list must be sound.
-  return supplement === null || (supplement.unlockEvent.oversized
-    && !hasValidRelocationLedger(supplement.unlockEvent.details, missionId)) ? null : supplement.sequence
+  if (supplement === null) return null
+  const { details, eventRowid, oversized } = supplement.unlockEvent
+  return oversized && !(hasValidRelocationLedger(details, missionId)
+    && provesPreviousFolders(database, missionId, eventRowid, details.attachment_reference_relocations))
+    ? null : supplement.sequence
 }
 
 /**

@@ -1322,6 +1322,26 @@ describe('mission archive IPC containment [DON-248]', () => {
     expect(failed.cleanupLease.release).toHaveBeenCalledOnce()
   })
 
+  it('sends only the closed first failure code beside a recovery failure [DON-477]', async () => {
+    const owner = { sender: createSender(7) }
+    const reject = async (firstFailureCode: unknown) => {
+      const { handlers } = createMainHarness({}, {
+        startMissionCleanup: vi.fn(async () => {
+          throw Object.assign(new Error('private'), { code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED', firstFailureCode })
+        }),
+        getMission: vi.fn(async () => ({ ...missionResult(), name: 'Exact Mission Name' })),
+      })
+      return handlers.get(CHANNELS.startMissionCleanup)?.(owner, {
+        missionId: 'mission-1', archiveId: archiveResult().id, operationId: SECOND_OPERATION_ID,
+        slotType: 'passphrase', secret: PASSPHRASE, confirmation: 'Exact Mission Name',
+      }).then(() => null, (error: unknown) => (error as Error).message)
+    }
+    expect(await reject('ARCHIVE_DISK_FULL')).toBe('Mission archive operation failed safely'
+      + ' (first failure ARCHIVE_DISK_FULL) (ARCHIVE_CUSTODY_RECOVERY_REQUIRED).')
+    expect(await reject('/Users/private/mission.sqlite')).toBe('Mission archive operation failed safely'
+      + ' (ARCHIVE_CUSTODY_RECOVERY_REQUIRED).')
+  })
+
   it('preserves a real worker failure diagnostic through the closed IPC boundary', async () => {
     const failed = createMainHarness({}, {
       getMission: vi.fn(async () => ({ ...missionResult(), name: 'Exact Mission Name' })),

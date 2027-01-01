@@ -92,6 +92,29 @@ export function archiveFailureDescription(code: string): string {
   return `Archive failed. ${reason} (Code ${code})`
 }
 
+/** Says in plain words what went wrong before a recovery that failed too, or nothing if unknown [DON-477]. */
+export function firstFailureNote(code: string | null): string {
+  if (code === null) return ''
+  return ` The first problem was: ${firstFailureReason(code)} (Code ${code})`
+}
+
+/** Describes a first problem without advice, because the recovery advice comes first. */
+function firstFailureReason(code: string): string {
+  switch (code) {
+    case 'ARCHIVE_CANCELLED': return 'the work was cancelled.'
+    case 'ARCHIVE_DISK_FULL': return 'the disk was full.'
+    case 'ARCHIVE_ATTACHMENT_CHANGED':
+    case 'ARCHIVE_ATTACHMENT_INVALID':
+    case 'ARCHIVE_ATTACHMENT_MISSING': return 'a mission attachment was missing, changed or unreadable.'
+    case 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID': return 'the archived photos or their records could not be confirmed.'
+    case 'ARCHIVE_PHOTO_RECORDS_CONFLICT': return 'the photo or marker records did not match the mission history.'
+    case 'ARCHIVE_REHYDRATE_LIVE_ACTIVITY': return 'another mission was active.'
+    case 'ARCHIVE_SOURCE_CHANGED':
+    case 'ARCHIVE_REHYDRATE_EPOCH_CHANGED': return 'the mission or its archive changed during the work.'
+    default: return 'the work stopped and no more detail was recorded.'
+  }
+}
+
 /** A failed creation needs a fresh issuance only after the underlying problem is resolved. */
 export function creationGuidance(code: string | null): string {
   switch (code) {

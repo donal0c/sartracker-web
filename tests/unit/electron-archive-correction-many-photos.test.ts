@@ -917,7 +917,12 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     vi.stubEnv('SARTRACKER_TEST_PHOTO_CHANGE', change)
     try {
       const { missionId, attachments, request } = await archiveMissionWithManyPhotos(userDataPath, store)
-      await expect(store.unlockFinalizedMission(request)).rejects.toMatchObject({ code })
+      // A recovery that also fails must not hide the problem that stopped the restore [DON-477].
+      await expect(store.unlockFinalizedMission(request)).rejects.toMatchObject({
+        code,
+        ...(code === 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED'
+          ? { firstFailureCode: 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID' } : {}),
+      })
       expect(readdirSync(request.attachment_directory)).toContain('photo-changed')
       expect((await store.getMission(missionId)).status).toBe('finalized')
       withDatabase(userDataPath, (database) => {

@@ -14,9 +14,9 @@ const PROGRESS_REPORT_BYTES = 8 * 1024 * 1024
 
 /** Signals one safe closed filesystem outcome rather than a worker fault. */
 class CustodyOutcomeError extends Error {
-  /** Creates an outcome-bearing internal control-flow error. */
-  constructor(outcome) {
-    super(`Archive custody operation stopped safely (${outcome}).`)
+  /** Creates an outcome-bearing internal control-flow error, with any filesystem error behind it. */
+  constructor(outcome, cause) {
+    super(`Archive custody operation stopped safely (${outcome}).`, { cause })
     this.name = 'CustodyOutcomeError'
     this.outcome = outcome
   }
@@ -102,7 +102,7 @@ function inspectParent(root, relativePath) {
       if (error?.code === 'ENOENT') {
         return Object.freeze({ state: 'missing', parent, path: path.join(root, ...segments) })
       }
-      return Object.freeze({ state: 'unsafe', parent, path: path.join(root, ...segments) })
+      return Object.freeze({ state: 'unsafe', parent, path: path.join(root, ...segments), error })
     }
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
       return Object.freeze({ state: 'unsafe', parent, path: path.join(root, ...segments) })
@@ -154,7 +154,7 @@ function inspectNode(root, relativePath) {
     return Object.freeze({ ...resolved, state: 'present', stat })
   } catch (error) {
     if (error?.code === 'ENOENT') return Object.freeze({ ...resolved, state: 'absent' })
-    return Object.freeze({ ...resolved, state: 'unsafe' })
+    return Object.freeze({ ...resolved, state: 'unsafe', error })
   }
 }
 
@@ -165,7 +165,7 @@ function assertPublishOperationDirectory(ticket, sourceExpected) {
   if (operationDirectory.state === 'absent' && !sourceExpected) return null
   if (operationDirectory.state !== 'present' || !operationDirectory.stat.isDirectory()
     || operationDirectory.stat.isSymbolicLink()) {
-    throw new CustodyOutcomeError('not_regular')
+    throw new CustodyOutcomeError('not_regular', operationDirectory.error)
   }
   fs.chmodSync(operationDirectory.path, 0o700)
   const before = fs.lstatSync(operationDirectory.path, { bigint: true })
@@ -207,7 +207,7 @@ function removeEmptyPublishOperationDirectory(ticket) {
 function requireRegularIdentity(node, allowedLinkCounts) {
   if (node.state !== 'present' || !node.stat.isFile() || node.stat.isSymbolicLink()
     || (node.stat.mode & 0o777n) !== 0o600n) {
-    throw new CustodyOutcomeError('not_regular')
+    throw new CustodyOutcomeError('not_regular', node.error)
   }
   const identity = projectFileIdentity(node.stat)
   if (!allowedLinkCounts.includes(identity.linkCount)) {
@@ -240,7 +240,7 @@ function openPinnedCandidate(node, allowedLinkCounts) {
       try { fs.closeSync(descriptor) } catch {}
     }
     if (error instanceof CustodyOutcomeError) throw error
-    throw new CustodyOutcomeError('changed')
+    throw new CustodyOutcomeError('changed', error)
   }
 }
 
@@ -251,8 +251,8 @@ function assertPinnedCurrent(pinned, allowedLinkCounts) {
   try {
     descriptorStat = fs.fstatSync(pinned.descriptor, { bigint: true })
     pathStat = fs.lstatSync(pinned.node.path, { bigint: true })
-  } catch {
-    throw new CustodyOutcomeError('changed')
+  } catch (error) {
+    throw new CustodyOutcomeError('changed', error)
   }
   if (!descriptorStat.isFile() || !pathStat.isFile() || pathStat.isSymbolicLink()) {
     throw new CustodyOutcomeError('changed')
@@ -808,6 +808,90 @@ function cleanupStaging(ticket, cancellationFlag, emit) {
   return createResult(ticket, 'removed')
 }
 
+/** Returns whether one file is the exact file the journal recorded, and is now empty. */
+function isEmptiedLeftover(ticket, stat) {
+  return stat.isFile() && stat.size === 0n
+    && stat.dev.toString() === ticket.expectedFileIdentity.device
+    && stat.ino.toString() === ticket.expectedFileIdentity.inode
+}
+
+/**
+ * Empties one copy only while it is still the exact unpublished file the journal recorded.
+ *
+ * The copy must be alone in its own folder, have no other name and match its full SHA-256. Anything
+ * else is reported and left where it is. A filesystem error proves nothing about the copy, so it
+ * fails this attempt instead of being reported as a mismatch.
+ *
+ * The bytes go through the checked open file, never by name, because no system call can check and
+ * delete a name in one step. A file that takes the copy's name is therefore never touched. Nothing is
+ * renamed or deleted, so an interrupted attempt leaves the copy either whole or empty in its own place.
+ */
+function emptyProvenLeftover(ticket, cancellationFlag, emit) {
+  /** Requires that nothing holds the published name of this archive. */
+  const requireFinalAbsent = () => {
+    const final = inspectNode(ticket.archiveDirectory, ticket.finalRelativePath)
+    if (final.state !== 'absent') {
+      throw new CustodyOutcomeError(final.state === 'present' ? 'unexpected_final' : 'not_regular', final.error)
+    }
+  }
+  const directories = custodyAncestorDirectories(ticket.archiveDirectory, ticket.stagingRelativePath)
+  emit('inspect', 'files', 1, 1)
+  let pinned = null
+  let writable = null
+  try {
+    requireFinalAbsent()
+    const node = inspectNode(ticket.archiveDirectory, ticket.stagingRelativePath)
+    if (node.state === 'absent') {
+      // A renamed copy still in the folder is not gone.
+      assertPublishOperationDirectory(ticket, false)
+      syncFileAndDirectories(null, directories)
+      emit('sync', 'directories', 1, 1)
+      return createResult(ticket, 'source_absent')
+    }
+    const alreadyEmptied = node.state === 'present' && isEmptiedLeftover(ticket, node.stat)
+    let checkedIdentity = null
+    assertPublishOperationDirectory(ticket, true)
+    if (!alreadyEmptied) {
+      // Taken before the hash, so a change made while the copy is read is noticed.
+      checkedIdentity = requireRegularIdentity(node, [1])
+      pinned = verifyCandidate({
+        node,
+        ticket,
+        cancellationFlag,
+        identityMode: 'transfer',
+        allowedLinkCounts: [1],
+        emitHashProgress: (completed, total) => emit('hash', 'bytes', completed, total),
+      })
+      assertNotCancelled(cancellationFlag)
+      requireFinalAbsent()
+      assertPublishOperationDirectory(ticket, true)
+    }
+    writable = fs.openSync(node.path, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW ?? 0))
+    if (!alreadyEmptied) {
+      if (!sameExactIdentity(checkedIdentity, assertPinnedCurrent(pinned, [1]))
+        || !sameExactIdentity(checkedIdentity, projectFileIdentity(fs.fstatSync(writable, { bigint: true })))) {
+        throw new CustodyOutcomeError('changed')
+      }
+      fs.ftruncateSync(writable, 0)
+    }
+    emit('cleanup', 'files', 1, 1)
+    syncFileAndDirectories(writable, directories)
+    // Checked last on the open file, so bytes put back at any earlier point are never reported as cleared.
+    if (!isEmptiedLeftover(ticket, fs.fstatSync(writable, { bigint: true }))) {
+      throw new CustodyOutcomeError('changed')
+    }
+    emit('sync', 'directories', 1, 1)
+    return createResult(ticket, 'emptied')
+  } catch (error) {
+    if (!(error instanceof CustodyOutcomeError)) throw error
+    if (error.cause !== undefined) throw error.cause
+    return createConflictResult(ticket, error, emit)
+  } finally {
+    if (writable !== null) fs.closeSync(writable)
+    if (pinned !== null) fs.closeSync(pinned.descriptor)
+  }
+}
+
 /** Runs one normalized custody operation and emits bounded closed progress. */
 function runArchiveCustodyOperation(ticket, cancellationFlag, onProgress) {
   let sequence = 0
@@ -838,6 +922,9 @@ function runArchiveCustodyOperation(ticket, cancellationFlag, onProgress) {
   if (ticket.action === 'staging_cleanup') {
     return cleanupStaging(ticket, cancellationFlag, emit)
   }
+  // Proving an old lock's copy may never move it, unlike a quarantine.
+  if (ticket.action === 'prove_unpublished') return retainUnpublishedArchive(ticket, cancellationFlag, emit)
+  if (ticket.action === 'leftover_cleanup') return emptyProvenLeftover(ticket, cancellationFlag, emit)
   if (ticket.action === 'quarantine') return quarantineArchive(ticket, cancellationFlag, emit)
   return transferArchive(ticket, cancellationFlag, emit)
 }

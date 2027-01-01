@@ -4,6 +4,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -335,6 +336,20 @@ describe('archive attachment custody', () => {
       expect(() => enumerateArchiveAttachments(fixture)).toThrow()
       fixture.db.close()
     }
+  })
+
+  it('accepts only the configured and resolved names of the photo folder [DON-477]', () => {
+    const fixture = createFixture()
+    const photo = path.join(fixture.attachmentRoot, 'photo.jpg')
+    writeFileSync(photo, 'photo', { mode: 0o600 })
+    const link = path.join(fixture.userDataPath, 'other-link')
+    symlinkSync(fixture.attachmentRoot, link)
+    referenceAttachment(fixture, path.join(realpathSync(fixture.attachmentRoot), 'photo.jpg'))
+    expect(enumerateArchiveAttachments(fixture)).toHaveLength(1)
+    // Another link to the same folder is not one of its two agreed names.
+    fixture.db.prepare('UPDATE markers SET attachment_path = ?').run(path.join(link, 'photo.jpg'))
+    expect(() => enumerateArchiveAttachments(fixture)).toThrow('outside its app-owned mission directory')
+    fixture.db.close()
   })
 
   it('detects same-size mutation between prehash and container streaming', async () => {

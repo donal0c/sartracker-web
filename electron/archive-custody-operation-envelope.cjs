@@ -11,7 +11,7 @@ const PROTOCOL_VERSION = 1
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const SHA256 = /^[0-9a-f]{64}$/u
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/u
-const ACTIONS = new Set(['publish', 'quarantine', 'staging_cleanup'])
+const ACTIONS = new Set(['publish', 'quarantine', 'staging_cleanup', 'leftover_cleanup', 'prove_unpublished'])
 const PROGRESS_PHASE_ORDER = Object.freeze([
   'preflight',
   'inspect',
@@ -69,6 +69,10 @@ const OUTCOMES = Object.freeze({
   ]),
   staging_cleanup: new Set([
     'removed', 'source_absent', 'unexpected_final', 'not_regular',
+  ]),
+  prove_unpublished: new Set(['staging_retained', 'not_regular', 'changed']),
+  leftover_cleanup: new Set([
+    'emptied', 'source_absent', 'unexpected_final', 'not_regular', 'changed',
   ]),
 })
 
@@ -180,7 +184,7 @@ function normalizeArchiveCustodyOperationTicket(input) {
       'Archive publish ticket does not use its exact staging and final paths.',
     )
   }
-  if (input.action === 'quarantine') {
+  if (input.action === 'quarantine' || input.action === 'prove_unpublished') {
     const quarantineMatch = new RegExp(
       `^quarantine/orphan-([0-9a-f-]{36})/${archiveId}\\.sararch$`,
       'u',
@@ -197,6 +201,13 @@ function normalizeArchiveCustodyOperationTicket(input) {
   )) {
     throw new ArchiveCustodyOperationEnvelopeError(
       'Archive staging-cleanup ticket does not use its exact operation directory.',
+    )
+  }
+  if (input.action === 'leftover_cleanup' && (
+    sourceRelativePath !== stagingRelativePath || targetRelativePath !== null
+  )) {
+    throw new ArchiveCustodyOperationEnvelopeError(
+      'Archive leftover-cleanup ticket does not use its exact staging path.',
     )
   }
 

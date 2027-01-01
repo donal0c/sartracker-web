@@ -1,5 +1,6 @@
 const ARCHIVE_ERROR_CODE = /^ARCHIVE_[A-Z0-9_]{1,80}$/u
 const ARCHIVE_ERROR_MESSAGE_SUFFIX = /\((ARCHIVE_[A-Z0-9_]{1,80})\)\.?$/u
+const FIRST_FAILURE_CODE = / \(first failure (ARCHIVE_[A-Z0-9_]{1,80})\) \(ARCHIVE_[A-Z0-9_]{1,80}\)\.?$/u
 export const ARCHIVE_RECOVERY_GUIDANCE = 'Wait for archive recovery. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.'
 /** Shown wherever photo or marker records contradict the mission history [DON-468]. */
 export const PHOTO_RECORDS_CONFLICT_GUIDANCE = 'This mission\'s photo or marker records do not match its history, so a photo or marker could be shown in the wrong place. Nothing was changed. Leave the mission files untouched. Export a support bundle and contact support.'
@@ -33,6 +34,16 @@ const ARCHIVE_UNCONFIRMED_CODES: ReadonlySet<string> = new Set([
 /** True when the archive check itself failed, so nothing may call the archive safe [DON-495]. */
 export function isArchiveUnconfirmed(code: string | null): boolean {
   return code !== null && ARCHIVE_UNCONFIRMED_CODES.has(code)
+}
+
+/** Reads the code of the problem that came before a failed recovery, when one was reported [DON-477]. */
+export function readFirstArchiveFailureCode(error: unknown): string | null {
+  try {
+    const message = error !== null && typeof error === 'object' && 'message' in error ? error.message : null
+    return typeof message === 'string' ? FIRST_FAILURE_CODE.exec(message)?.[1] ?? null : null
+  } catch {
+    return null
+  }
 }
 
 /** Reads only a stable archive error code from direct or Electron-serialized failures. */
