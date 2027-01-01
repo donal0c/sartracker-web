@@ -33,6 +33,24 @@ describe('GPX operator action results [DON-274]', () => {
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
 
+  it('keeps recovery accessible after stopping all watches and requires a separate recorded decision [DON-536]', async () => {
+    const refreshMission = vi.fn()
+    useMissionStore.setState({ currentMission: { id: 'mission-a', name: 'Search', status: 'active' } as never })
+    useGpxStore.setState({ controller: { refreshMission } as unknown as GpxRuntimeController, watchedDirectories: [],
+      pendingGpxMove: { token: 'challenge', source: '/tracks/A.gpx', target: '/tracks/SA1/A.gpx',
+        root: '/tracks', holding: '/tracks/.sar-gpx-folder/original' } })
+    source.areaFolders.move.mockResolvedValue({ token: 'challenge', target: '/tracks/SA1/A.gpx' })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-area-open')
+    expect(host.textContent).toContain('/tracks/.sar-gpx-folder/original')
+    await click('gpx-move-defer')
+    expect(source.areaFolders.move).not.toHaveBeenCalled()
+    await click('gpx-move-defer-confirm')
+    expect(source.areaFolders.move).toHaveBeenCalledExactlyOnceWith({ action: 'defer', missionId: 'mission-a', token: 'challenge' })
+    expect(refreshMission).toHaveBeenCalledWith('mission-a')
+    act(() => useGpxStore.setState({ pendingGpxMove: null }))
+  })
+
   it('only moves a selected alias after suggestion, preview and explicit confirmation [DON-536]', async () => {
     const refreshMission = vi.fn()
     const track = { canonicalPath: '/tracks/Original.gpx', paths: ['/tracks/Original.gpx', '/tracks/SA1-Team.gpx'],

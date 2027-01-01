@@ -12,12 +12,12 @@ export type GpxSourceRecord = {
 /** Only the main process retains authority to apply the exact preview. */
 export type GpxFileMove = (input:
   | { action: 'preview'; missionId: string; id: string; revision: number; source: string; root: string; folder: string }
-  | { action: 'confirm' | 'resume'; missionId: string; token: string }
+  | { action: 'confirm' | 'resume' | 'defer'; missionId: string; token: string }
 ) => Promise<{ token: string; target: string }>
 
 /** Machine-local observations never replace the evidence or operator visibility settings. */
 export type GpxSourceState = {
-  readonly pendingGpxMove?: { token: string; source: string; target: string; root: string } | null
+  readonly pendingGpxMove?: { token: string; source: string; target: string; root: string; holding?: string } | null
   readonly unconfirmedGpxFolders?: readonly { root: string; identity: string }[]
   readonly savedCopies?: readonly string[]
   readonly gpxSources?: Readonly<Record<string, GpxSourceRecord>>

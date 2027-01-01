@@ -666,13 +666,13 @@ function createElectronMissionStore(options) {
   db.pragma('foreign_keys = ON')
   const migrationState = migrate(db, archiveDirectory)
   const gpxMoves = require('./gpx-file-move.cjs').createGpxMoves(db, {
-    ready: (missionId, id) => {
+    ready: (missionId, id, deferring = false) => {
       assertGpxImportAdmissionOpen()
       const mission = getActiveMission(db)
       if (mission?.id !== missionId || mission.storage_state !== 'live' || isOnRecoveryHold(db, mission)) {
         throw new Error('Open the active mission before moving a GPX file.')
       }
-      if (activeGpxEvidenceImports.size || queuedGpxEvidenceImports.length || gpxImportWorkerActive) {
+      if (!deferring && (activeGpxEvidenceImports.size || queuedGpxEvidenceImports.length || gpxImportWorkerActive)) {
         throw new Error('Wait for the GPX import to finish and try again.')
       }
       ensureWritableMission(db, missionId)
@@ -3423,7 +3423,12 @@ function createElectronMissionStore(options) {
       transitionMission(db, missionId, 'active', 'paused', RECOVERY_HOLD_REASON),
     resumeRecoveredMission: async (missionId) => resumeRecoveredMission(db, missionId),
     finishMission: async (missionId) =>
-      enqueueAttachmentLifecycleOperation(missionId, () => finishMission(db, missionId)),
+      enqueueAttachmentLifecycleOperation(missionId, () => {
+        if (gpxMoves.unfinished(missionId)) {
+          throw new Error('GPX move incomplete. Open Manage area folders and resume or record it for manual recovery before finishing.')
+        }
+        return finishMission(db, missionId)
+      }),
     finalizeMission: async (missionId, custody, operationContext) =>
       enqueueFinalize(missionId, custody, operationContext),
     unlockFinalizedMission: (input) => unlockFinalizedMission(
@@ -3999,18 +4004,28 @@ function createElectronMissionStore(options) {
     if (gpxImportQueueFault !== null) throw gpxImportQueueFault
     ensureWritableMission(db, missionId)
     // Receipts, the worker and the retired lookup all use one normalized identity.
-    const requestedPaths = candidate.paths.map((entry) => normalizeGpxSourcePathIdentity(entry.trim()))
-    gpxMoves.assertAvailable(missionId, requestedPaths)
+    while (gpxMoves.busy()) await gpxMoves.settled()
+    assertGpxImportAdmissionOpen()
+    const requested = candidate.paths.map((entry) => normalizeGpxSourcePathIdentity(entry.trim()))
+    const generation = gpxMoves.generation()
+    const reserved = gpxMoves.reservedPaths(missionId)
+    const requestedPaths = requested.filter(file => !reserved.has(file))
+    const deferredPaths = requested.filter(file => reserved.has(file))
+    const skipped = candidate.skipRetiredSources ? [] : deferredPaths.map(sourcePath => ({
+      sourcePath, reason: 'GPX move incomplete. Check the pending move in Manage area folders.',
+    }))
+    const deferred = deferredPaths.length ? { deferredPaths } : {}
     const selection = candidate.skipRetiredSources === true
       ? await selectWatchedGpxPathsToImport(db, missionId, requestedPaths, watchedGpxFingerprints, candidate.areaScan === true)
       : { selected: requestedPaths, unchanged: [], retiredCount: 0, retiredIssueCount: 0 }
     const paths = selection.selected
-    gpxMoves.assertAvailable(missionId, requestedPaths)
+    // Preflight can yield. Reselect against the outcome of an intervening move.
+    if (generation !== gpxMoves.generation()) return importGpxEvidencePathsNow(input)
     // Unchanged files are reported apart from imports, so a rescan never looks
     // like new evidence to the renderer [DON-350] [M-37].
     const { unchanged, retiredCount, retiredIssueCount } = selection
     if (paths.length === 0) {
-      return { imports: [], failures: [], unchanged, retiredCount, retiredIssueCount, dispatchDurationMs: 0 }
+      return { imports: [], failures: skipped, ...deferred, unchanged, retiredCount, retiredIssueCount, dispatchDurationMs: 0 }
     }
     assertGpxImportAdmissionOpen()
     if (gpxImportQueueFault !== null) throw gpxImportQueueFault
@@ -4055,7 +4070,8 @@ function createElectronMissionStore(options) {
     entry.quiesced = Promise.allSettled([entry.completion, entry.workerExited])
     activeGpxEvidenceImports.add(entry)
     entry.quiesced.finally(() => activeGpxEvidenceImports.delete(entry))
-    const reported = Promise.resolve(result).then((value) => ({ ...value, unchanged, retiredCount, retiredIssueCount }))
+    const reported = Promise.resolve(result).then((value) => ({ ...value, ...deferred,
+      ...(skipped.length ? { failures: [...value.failures, ...skipped] } : {}), unchanged, retiredCount, retiredIssueCount }))
     Object.defineProperty(reported, 'workerExited', { value: entry.workerExited })
     return reported
   }

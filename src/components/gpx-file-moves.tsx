@@ -20,11 +20,13 @@ export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
 }) {
   const records = useGpxStore(state => state.gpxSources)
   const pending = useGpxStore(state => state.pendingGpxMove)
+  const tree = useGpxStore(state => state.areaRoot)
   const controller = useGpxStore(state => state.controller)
   const [query, setQuery] = useState('')
   const [source, setSource] = useState('')
   const [folder, setFolder] = useState('*')
   const [preview, setPreview] = useState<Awaited<ReturnType<GpxFileMove>> | null>(null)
+  const [deferring, setDeferring] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const locked = useRef(false)
@@ -33,7 +35,7 @@ export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
     const invalidate = () => { session.current++; setPreview(null) }
     const stop = useGpxStore.subscribe((next, prev) => {
       if (next.controller !== prev.controller || next.gpxSources !== prev.gpxSources ||
-        next.areaRoot !== root || next.activeMissionId !== missionId) invalidate()
+        next.areaRoot !== prev.areaRoot || next.activeMissionId !== missionId) invalidate()
     })
     const stopMission = useMissionStore.subscribe((next, prev) => {
       if (next.phase !== prev.phase || next.currentMission?.id !== missionId) invalidate()
@@ -51,14 +53,16 @@ export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
   const unavailable = disabled || busy || !controller
 
   /** Commit is a separate action. A closed panel never loses its result. */
-  async function run(action: 'preview' | 'confirm' | 'resume') {
+  async function run(action: 'preview' | 'confirm' | 'resume' | 'defer') {
     const mission = useMissionStore.getState()
     const generation = session.current
     const live = () => useGpxStore.getState().activeMissionId === missionId &&
       useGpxStore.getState().controller === controller && useMissionStore.getState().currentMission?.id === missionId
-    if (locked.current || unavailable || !controller || !live() || useGpxStore.getState().areaRoot !== root) return
-    if (action === 'resume' ? pending?.root !== root : !chosen || !options.includes(folder)) return
-    const token = action === 'resume' ? pending?.token : preview?.token
+    const recovering = action === 'resume' || action === 'defer'
+    if (locked.current || unavailable || !controller || !live()) return
+    if (action !== 'defer' && useGpxStore.getState().areaRoot !== root) return
+    if (recovering ? pending?.root !== root : !chosen || !options.includes(folder)) return
+    const token = recovering ? pending?.token : preview?.token
     if (action !== 'preview' && !token) return
     locked.current = true
     setBusy(true)
@@ -71,13 +75,16 @@ export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
         if (generation === session.current && live()) setPreview(result)
       } else if (action !== 'preview' && token) {
         const result = await move({ action, missionId, token })
-        setSource('')
-        setFolder('*')
-        recordGpxActionResult(request, { tone: 'done', message: 'Moved GPX file to ' + result.target })
+        if (generation === session.current && live()) {
+          setSource('')
+          setFolder('*')
+        }
+        recordGpxActionResult(request, { tone: 'done', message: action === 'defer'
+          ? 'Manual recovery recorded. Check all locations before relying on these files.' : 'Moved GPX file to ' + result.target })
       }
     } catch (reason) {
       const message = (reason instanceof Error ? reason.message : String(reason)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
-      setError(message)
+      if (generation === session.current && live()) setError(message)
       recordGpxActionResult(request, { tone: 'problem', message })
     } finally {
       if (action !== 'preview' && live()) {
@@ -97,7 +104,14 @@ export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
     {pending ? <>
       <p>Move incomplete. Check both locations. Resume only if the selected file is unchanged.</p>
       <p>From {pending.source}</p><p>To {pending.target}</p>
-      <button type="button" className={button} disabled={unavailable} data-testid="gpx-move-resume" onClick={() => void run('resume')}>Resume this move</button>
+      {pending.holding && <p>Temporary file may be at {pending.holding}</p>}
+      {tree !== root && <p>Reconnect and enable subfolders for {root} to resume.</p>}
+      <button type="button" className={button} disabled={unavailable || tree !== root} data-testid="gpx-move-resume" onClick={() => void run('resume')}>Resume this move</button>
+      {deferring ? <>
+        <p>This ends automatic recovery and allows Finish. No files change. Current watches will import files normally again. Stop affected watches first if you are unsure. Keep all copies and check all paths manually.</p>
+        <button type="button" className={button} disabled={unavailable} data-testid="gpx-move-defer-confirm" onClick={() => void run('defer')}>Confirm manual recovery</button>
+        <button type="button" className={button} disabled={busy} onClick={() => setDeferring(false)}>Cancel</button>
+      </> : <button type="button" className={button} disabled={unavailable} data-testid="gpx-move-defer" onClick={() => setDeferring(true)}>Record for manual recovery</button>}
     </> : <>
       <input className={field} disabled={busy} placeholder="Filter files by name or folder" aria-label="Filter GPX files"
         value={query} onChange={event => { setQuery(event.target.value); setSource(''); setFolder('*'); setPreview(null) }} />

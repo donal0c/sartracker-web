@@ -2,7 +2,7 @@
 
 const fs = require('node:fs/promises')
 const path = require('node:path')
-const { randomUUID, createHash } = require('node:crypto')
+const { randomUUID, subtle } = require('node:crypto')
 const { readBoundedGpxSource } = require('./gpx-source-reader.cjs')
 const { matchesGpxPath } = require('./gpx-area-scan.cjs')
 const { allowedName } = require('./gpx-area-folders.cjs')
@@ -32,15 +32,23 @@ async function directory(folder) {
   return identity(info)
 }
 
-/** Compare the descriptor-checked bytes against the exact saved revision. */
+/** The same hard-linked inode need not be reread through every name. */
+async function verifyIdentity(file, plan, links, stamp) {
+  const info = await stat(file)
+  if (!info?.isFile() || identity(info) !== plan.fileId || Number(info.nlink) !== links ||
+    (stamp && String(info.ctimeNs) !== stamp) || !matchesGpxPath(file, await fs.realpath(file))) throw new Error(changed)
+  return info
+}
+
+/** Read once at each custody boundary. Digest large files off the main thread. */
 async function verifyFile(file, plan, links) {
-  const before = await stat(file)
-  if (!before?.isFile() || identity(before) !== plan.fileId || Number(before.nlink) !== links) throw new Error(changed)
-  const hash = createHash('sha256').update(await readBoundedGpxSource(file, true)).digest('hex')
+  const before = await verifyIdentity(file, plan, links)
+  const bytes = await readBoundedGpxSource(file, true)
+  const hash = Buffer.from(await subtle.digest('SHA-256', bytes)).toString('hex')
   const after = await stat(file)
   if (hash !== plan.hash || !after?.isFile() || identity(after) !== plan.fileId ||
     after.ctimeNs !== before.ctimeNs || after.nlink !== before.nlink) throw new Error(changed)
-  return String(after.ctimeNs)
+  return { stamp: String(after.ctimeNs), bytes }
 }
 
 /** Flush directory changes before advancing the durable move record. */
@@ -83,6 +91,8 @@ function publish(db, plan) {
 /** Main-process engine. A preview is short-lived, belongs to one sender and can be consumed only once. */
 function createGpxMoves(db, { ready, record, afterLink }) {
   const pending = new Map()
+  const manual = new Map()
+  let generation = 0
   let preview
   let running
 
@@ -90,7 +100,7 @@ function createGpxMoves(db, { ready, record, afterLink }) {
   function unfinished(missionId) {
     if (!pending.has(missionId)) {
       const last = db.prepare(`SELECT event_type, details_json FROM mission_events WHERE mission_id = ?
-        AND event_type IN ('gpx_move_requested','gpx_move_completed','gpx_move_refused') ORDER BY rowid DESC LIMIT 1`).get(missionId)
+        AND event_type IN ('gpx_move_requested','gpx_move_completed','gpx_move_refused','gpx_move_deferred') ORDER BY rowid DESC LIMIT 1`).get(missionId)
       pending.set(missionId, last?.event_type === 'gpx_move_requested' ? JSON.parse(last.details_json) : null)
     }
     return pending.get(missionId)
@@ -101,6 +111,15 @@ function createGpxMoves(db, { ready, record, afterLink }) {
     const { action, missionId } = request
     if (typeof missionId !== 'string' || !missionId || missionId.length > 200) throw new Error('Invalid GPX mission.')
     const previous = unfinished(missionId)
+    if (action === 'defer') {
+      if (!previous || previous.token !== request.token) throw new Error('No matching pending GPX move.')
+      ready(missionId, previous.id, true)
+      const deferred = { ...previous, deferred: true }
+      record(missionId, 'gpx_move_deferred', deferred)
+      manual.set(missionId, deferred)
+      pending.set(missionId, null)
+      return { token: previous.token, target: previous.target }
+    }
     const resume = action === 'resume'
     const saved = preview
     preview = null
@@ -125,7 +144,8 @@ function createGpxMoves(db, { ready, record, afterLink }) {
     const target = path.join(root, folder, path.basename(source))
     if (source === target || Buffer.byteLength(target) > 4096) throw new Error('Choose another folder with a shorter path.')
     const watch = await watches.loadWatchedGpxFolders(missionId)
-    if (watch.areaRoot !== root || watch.warning) throw new Error('Enable this mission’s subfolders and preview again.')
+    if (watch.warning) throw new Error('Check the warning for the watched folders and save the correct watch before continuing.')
+    if (watch.areaRoot !== root) throw new Error('Enable this mission’s subfolders before continuing.')
     fileSystem.assertWatchableGpxDirectory(root)
     if (!resume) {
       // A file can reappear while a stale panel still offers it for moving.
@@ -153,13 +173,15 @@ function createGpxMoves(db, { ready, record, afterLink }) {
     if (action === 'preview') {
       if (await stat(target)) throw new Error(occupied)
       const file = await stat(source)
-      if (!file?.isFile() || file.nlink !== 1n || !file.ino || file.dev !== (await stat(root))?.dev) throw new Error(unsupported)
+      if (!file?.isFile()) throw new Error('GPX source missing or changed. Check the original location and rescan.')
+      if (file.nlink !== 1n) throw new Error('This GPX file has other hard links. Keep all copies and check the original before moving.')
+      if (!file.ino || file.dev !== (await stat(root))?.dev) throw new Error(unsupported)
       // A drive that cannot flush directory changes cannot support recovery.
       try { await Promise.all([flush(parent), flush(destination)]) }
       catch { throw new Error(unsupported) }
       const plan = { missionId, id, revision, source, target, root, folder, token: randomUUID(), identities,
         fileId: identity(file), hash: row.content_sha256, canonical: row.source_path }
-      plan.stamp = await verifyFile(source, plan, 1)
+      plan.stamp = (await verifyFile(source, plan, 1)).stamp
       guard()
       preview = { plan, sender, generation, until: performance.now() + 120000 }
       return { token: plan.token, target }
@@ -184,7 +206,7 @@ function createGpxMoves(db, { ready, record, afterLink }) {
     }
     if (!resume) {
       if (await stat(target)) throw new Error(occupied)
-      if (await verifyFile(source, plan, 1) !== plan.stamp) throw new Error(changed)
+      if ((await verifyFile(source, plan, 1)).stamp !== plan.stamp) throw new Error(changed)
       await verifyFolders()
       record(missionId, 'gpx_move_requested', plan)
       pending.set(missionId, plan)
@@ -192,7 +214,7 @@ function createGpxMoves(db, { ready, record, afterLink }) {
     // Never rename over a destination. A hard link either reserves this exact
     // name exclusively or fails with the original untouched.
     if (!resume || !(await stat(target))) {
-      if (resume && await verifyFile(source, plan, 1) !== plan.stamp) throw new Error(changed)
+      if (resume) await verifyFile(source, plan, 1)
       await verifyFolders()
       try {
         await fs.link(source, target)
@@ -209,22 +231,28 @@ function createGpxMoves(db, { ready, record, afterLink }) {
     // Capture the source into an exclusive private directory before removing
     // any link. Never unlink the operator's original pathname.
     if (await stat(source)) {
-      await verifyFile(target, plan, 2)
-      await verifyFile(source, plan, 2)
+      await verifyIdentity(target, plan, 2)
+      await verifyIdentity(source, plan, 2)
       if (!plan.stageId) {
+        // Persist the exact holding path before creating anything. An unknown
+        // directory from a previous interruption is never reused or deleted.
+        const creating = { ...plan, stageToken, holding }
+        record(missionId, 'gpx_move_requested', creating)
+        pending.set(missionId, creating)
         await fs.mkdir(stage, { mode: 0o700 })
-        const staged = { ...plan, stageToken, stageId: await directory(stage) }
+        const staged = { ...creating, stageId: await directory(stage) }
         await flush(parent)
         record(missionId, 'gpx_move_requested', staged)
         pending.set(missionId, staged)
-        plan.stageId = staged.stageId
-        plan.stageToken = stageToken
+        Object.assign(plan, staged)
       }
       await verifyStage()
       if (await stat(holding)) throw new Error(changed)
       await verifyFolders()
       await verifyStage()
-      await verifyFile(source, plan, 2)
+      const { stamp } = await verifyFile(source, plan, 2)
+      await verifyIdentity(target, plan, 2, stamp)
+      await verifyStage()
       await fs.rename(source, holding)
       await flush(parent)
       await flush(stage)
@@ -232,12 +260,23 @@ function createGpxMoves(db, { ready, record, afterLink }) {
     if (await stat(stage)) {
       await verifyStage()
       if (await stat(holding)) {
-        await verifyFile(holding, plan, 2)
-        await verifyFile(target, plan, 2)
+        const { stamp, bytes } = await verifyFile(holding, plan, 2)
         await verifyFolders()
         await verifyStage()
-        await verifyFile(holding, plan, 2)
+        await verifyIdentity(target, plan, 2, stamp)
+        await verifyIdentity(holding, plan, 2, stamp)
         await fs.unlink(holding)
+        try {
+          await verifyIdentity(target, plan, 1)
+        } catch (error) {
+          // A sync tool may have replaced the last other link during unlink.
+          // Preserve the verified bytes under the journalled private path.
+          await verifyStage()
+          const rescue = await fs.open(holding, 'wx', 0o600)
+          try { await rescue.writeFile(bytes); await rescue.sync() } finally { await rescue.close() }
+          await flush(stage)
+          throw error
+        }
         await flush(stage)
       }
       await verifyStage()
@@ -258,21 +297,35 @@ function createGpxMoves(db, { ready, record, afterLink }) {
 
   return {
     unfinished,
+    generation: () => generation,
+    manualRecovery(missionId) {
+      if (!manual.has(missionId)) {
+        const last = db.prepare(`SELECT details_json FROM mission_events WHERE mission_id = ?
+          AND event_type = 'gpx_move_deferred' ORDER BY rowid DESC LIMIT 1`).get(missionId)
+        manual.set(missionId, last ? JSON.parse(last.details_json) : null)
+      }
+      return manual.get(missionId)
+    },
     busy: () => !!running,
     settled: () => running?.catch(() => undefined) ?? Promise.resolve(),
     run: async (...args) => {
       if (running) throw new Error('Another GPX move is in progress.')
+      generation++
       running = perform(...args)
       try { return await running } finally { running = undefined }
+    },
+    reservedPaths(missionId) {
+      const pendingMove = unfinished(missionId)
+      if (!pendingMove) return new Set()
+      const reserved = new Set([pendingMove.source, pendingMove.target, pendingMove.canonical])
+      const aliases = db.prepare('SELECT source_path FROM gpx_import_aliases WHERE mission_id = ? AND import_id = ?')
+      for (const row of aliases.iterate(missionId, pendingMove.id)) reserved.add(row.source_path)
+      return reserved
     },
     assertAvailable(missionId, paths, id) {
       const pendingMove = unfinished(missionId)
       if (!pendingMove) return
-      const reserved = new Set([pendingMove.source, pendingMove.target, pendingMove.canonical])
-      if (paths?.length) {
-        const aliases = db.prepare('SELECT source_path FROM gpx_import_aliases WHERE mission_id = ? AND import_id = ?')
-        for (const row of aliases.iterate(missionId, pendingMove.id)) reserved.add(row.source_path)
-      }
+      const reserved = this.reservedPaths(missionId)
       if (id === pendingMove.id || paths?.some(file => reserved.has(file))) {
         throw new Error('GPX move incomplete. Open Manage area folders and check the pending move.')
       }

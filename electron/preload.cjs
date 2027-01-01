@@ -1421,7 +1421,7 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
     const text = projectPr5ScalarForIpc
     const missionId = text(input?.missionId, 'Mission id', 200)
     const action = input?.action
-    if (action === 'confirm' || action === 'resume') {
+    if (action === 'confirm' || action === 'resume' || action === 'defer') {
       return ipcRenderer.invoke('sartracker:gpx-move', { missionId, action, token: text(input.token, 'Move token', 36) })
     }
     if (action !== 'preview' || !Number.isSafeInteger(input.revision)) throw new Error('Invalid GPX move.')

@@ -68,6 +68,7 @@ export function GpxImportPanel() {
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
   const activeTree = useGpxStore(state => state.areaRoot)
   const scanWarning = useGpxStore(state => state.areaScanWarning)
+  const pendingMove = useGpxStore(state => state.pendingGpxMove)
   const sourceWarning = useGpxStore(state => state.gpxSourceWarning)
   const [foldersOpen, setFoldersOpen] = useState(false)
   const [groupsOpen, setGroupsOpen] = useState(false)
@@ -314,7 +315,7 @@ export function GpxImportPanel() {
           title="Watched Folders"
         />
 
-        {watchedDirectories.length > 0 && activeMissionId !== null && activeMissionId === openMissionId && gpxImportSource.areaFolders && (
+        {(watchedDirectories.length > 0 || pendingMove) && activeMissionId !== null && activeMissionId === openMissionId && gpxImportSource.areaFolders && (
           <div className="space-y-2 text-xs">
             <button type="button" className="rounded-lg border border-stone-500 bg-stone-800 px-3 py-2 font-semibold"
               data-testid="gpx-area-open" aria-expanded={foldersOpen} onClick={() => { setChosenRoot(null); setFoldersOpen(!foldersOpen) }}>
