@@ -41,6 +41,8 @@ export function getNewestBreadcrumbByDevice(
   }
   const index = new Map<string, NewestBreadcrumb>()
   for (const breadcrumb of breadcrumbs) {
+    // Keep the original point on record. Its clock cannot establish recency.
+    if (breadcrumb.fix_time_suspect) continue
     const ms = usableFixTimeMs(breadcrumb)
     if (ms === null) {
       continue

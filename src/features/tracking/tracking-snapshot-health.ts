@@ -140,6 +140,7 @@ export function annotatePositionHealth(
   const fixTimeUnverified =
     position.fix_time_unverified === true || position.timestamp_source !== 'fix'
   const deviceCacheStale =
+    position.fix_time_suspect === true ||
     fixTimeAheadOfClock ||
     positionAgeMs > deviceStaleThresholdMs ||
     (position.data_origin === 'cache' && cacheAgeMs !== null && cacheAgeMs > cacheStaleTtlMs)

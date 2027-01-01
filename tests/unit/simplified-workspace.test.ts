@@ -46,6 +46,13 @@ describe('tracking headline', () => {
     mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null, ...overrides,
   })
 
+  it('describes a caught-up suspect time and a clock conflict as unverified [DON-523]', () => {
+    const suspect = { device_cache_stale: true, fix_time_suspect: true } as NormalizedTrackingPosition
+    const conflict = { device_cache_stale: true, timestamp_source: 'fix', fix_time_unverified: true } as NormalizedTrackingPosition
+    const headline = describeTrackingHeadline({ ...base, phase: 'active', status: status({}), positions: [suspect, conflict] })
+    expect(headline.issues).toEqual(['2 position times not verified'])
+  })
+
   it('keeps the warning count while distinguishing old positions from clocks ahead [DON-386]', () => {
     const old = { device_cache_stale: true } as NormalizedTrackingPosition
     const ahead = { ...old, fix_time_ahead_of_clock: true }

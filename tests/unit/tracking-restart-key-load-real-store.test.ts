@@ -115,6 +115,7 @@ async function restart() {
     writeCache: false,
   }))
   return {
+    seed: () => hooks!.getInitialBreadcrumbs(),
     listRecentPositions,
     recordMissionEvidenceLoss,
     historyReads: () => listRecentPositions.mock.calls.length + listPositions.mock.calls.length,
@@ -125,6 +126,15 @@ async function restart() {
     },
   }
 }
+
+it('recognizes a previously impossible observation from its original SQLite receipt after restart [DON-523]', async () => {
+  const { id } = await store.createMission({ name: 'Receipt time' })
+  const future = { ...fix('101', 1), timestamp: new Date(Date.now() + 600_000).toISOString() }
+  await (await restart()).save(id, snapshotOf(future))
+  const restarted = await restart()
+  expect(await restarted.seed()).toMatchObject([{ id: '101', timestamp: future.timestamp, fix_time_suspect: true,
+    clock_conflict_received_at: expect.any(String) }])
+})
 
 it('saves sourced fixes after a restart without reading stored history [audit P7]', async () => {
   const { id } = await store.createMission({ name: 'Restart' })

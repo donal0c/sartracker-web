@@ -45,6 +45,10 @@ export type NormalizedTrackingPosition = {
    * clock-skew tolerance ahead of this laptop's clock. Never stored [DON-349].
    */
   readonly fix_time_ahead_of_clock?: boolean
+  /** This particular observation was already future-dated at receipt. */
+  readonly fix_time_suspect?: true
+  /** A saved local receipt can predate an already corrected current report. */
+  readonly clock_conflict_received_at?: string
   readonly source: string | null
   readonly data_origin: TrackingDataOrigin
   readonly cache_age_seconds: number | null
@@ -84,6 +88,8 @@ export type TrackingSnapshot = {
   readonly positions: readonly NormalizedTrackingPosition[]
   readonly breadcrumbs: readonly NormalizedTrackingPosition[]
   readonly rawBreadcrumbsForPersistence?: readonly NormalizedTrackingPosition[] | undefined
+  /** An active radio has suspect history but no current grid to carry its warning. */
+  readonly historyClockWarning?: true
   readonly breadcrumbMetadata?: BreadcrumbSnapshotMetadata | undefined
 }
 

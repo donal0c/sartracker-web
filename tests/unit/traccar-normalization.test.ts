@@ -73,6 +73,23 @@ describe('traccar normalization', () => {
     expect(position.speed).toBeCloseTo(18.52, 3)
   })
 
+  it('keeps device-time fallback unverified regardless of server time [DON-523]', () => {
+    expect(normalizeTraccarPosition({ ...positionsFixture[0], fixTime: null,
+      deviceTime: '2026-04-06T10:40:00.000Z' }, 'live')).toMatchObject({
+      timestamp_source: 'device', fix_time_unverified: true,
+    })
+  })
+
+  it('does not discredit GPS evidence solely because the server clock is behind [DON-523]', () => {
+    const raw = { ...positionsFixture[0], fixTime: '2026-04-06T10:40:00.000Z' }
+    expect(normalizeTraccarPosition(raw, 'live')).toMatchObject({
+      timestamp: raw.fixTime, timestamp_source: 'fix', fix_time_unverified: false,
+    })
+    for (const serverTime of ['2026-04-06T10:30:00Z', '2026-04-06T10:38:00Z', 'invalid', undefined]) {
+      expect(normalizeTraccarPosition({ ...raw, serverTime }, 'live').fix_time_suspect).toBeUndefined()
+    }
+  })
+
   it('keeps a device-time-only current location explicitly fix-time unverified [DON-267] [SAR-QA-021]', () => {
     const position = normalizeTraccarPosition(
       {

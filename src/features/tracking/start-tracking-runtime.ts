@@ -17,6 +17,7 @@ import {
   annotateTrackingSnapshotHealth,
   calculateCacheAgeMs,
   DEFAULT_DEVICE_STALE_THRESHOLD_MS,
+  FIX_TIME_AHEAD_TOLERANCE_MS,
   isTrackingCacheUsable,
   restoreSuspectContacts,
 } from './tracking-snapshot-health'
@@ -2066,6 +2067,8 @@ export async function startTrackingRuntime(
     // the operator chooses Resume or dismisses recovery.
     if (useMissionStore.getState().phase === 'recovery') return Promise.resolve()
     const cachedAt = now().toISOString()
+    // Capture this mission's knowledge before the asynchronous cache lane.
+    const markForCache = operationalPositionRetention.markForCache
     return trackingCacheWriteLane.enqueue(
       JSON.stringify([missionId, createTrackingCacheDataKey(snapshot)]),
       async () => {
@@ -2088,8 +2091,8 @@ export async function startTrackingRuntime(
           mission_id: missionId,
           cached_at: cachedAt,
           devices: contact.devices,
-          positions: contact.positions,
-          breadcrumbs: limited.breadcrumbs,
+          positions: contact.positions.map(markForCache),
+          breadcrumbs: limited.breadcrumbs.map(markForCache),
           ...(limited.metadata === undefined ? {} : { breadcrumb_metadata: limited.metadata }),
         })
       },
@@ -3926,6 +3929,9 @@ async function getInitialPersistedBreadcrumbs(
         // coordinate/time fallback identity instead of mistaking our local
         // SQLite UUID for an upstream identity.
         id: position.source_position_id ?? '',
+        ...('received_at' in position && typeof position.received_at === 'string' &&
+          Date.parse(timestamp) - Date.parse(position.received_at) > FIX_TIME_AHEAD_TOLERANCE_MS
+          ? { fix_time_suspect: true as const, clock_conflict_received_at: position.received_at } : {}),
         device_id: position.device_id,
         lat,
         lon,

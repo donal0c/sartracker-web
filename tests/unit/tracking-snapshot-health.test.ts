@@ -56,7 +56,7 @@ describe('tracking snapshot health', () => {
     expect(snapshot.positions[0]?.fix_time_unverified).toBe(false)
   })
 
-  it('tolerates small clock differences and clears the flag once the clock catches up [DON-349 M-06]', () => {
+  it('reassesses temporary clock drift separately from receipt evidence [DON-523]', () => {
     const slightlyAhead = annotateTrackingSnapshotHealth(LIVE_SNAPSHOT, {
       now: new Date('2026-04-06T10:29:00.000Z'),
     })
@@ -70,6 +70,7 @@ describe('tracking snapshot health', () => {
       now: new Date('2026-04-06T10:31:00.000Z'),
     })
     expect(caughtUp.positions[0]?.device_cache_stale).toBe(false)
+    expect(caughtUp.positions[0]?.fix_time_suspect).toBeUndefined()
     expect(caughtUp.positions[0]?.fix_time_ahead_of_clock).toBeUndefined()
   })
 

@@ -224,7 +224,7 @@ export function describeTrackingHeadline(input: TrackingHeadlineInput): Tracking
 function decideTrackingHeadline(input: {
   readonly rosterProblem?: string | undefined
   readonly awaitingPositions?: boolean
-  readonly status: TrackingConnectionStatus
+  readonly status: TrackingConnectionStatus & { readonly historyClockWarning?: true | undefined }
   readonly phase: MissionRuntimePhase
   readonly positions: readonly NormalizedTrackingPosition[]
   readonly ingestRejected: number
@@ -247,7 +247,8 @@ function decideTrackingHeadline(input: {
 }): TrackingHeadline {
   const { status, phase, positions, stationaryCount, notedCount, hiddenLocationCount, allLocationsHidden } = input
   const staleCount = positions.filter((position) => position.device_cache_stale).length
-  const unverifiedCount = positions.filter((position) => position.fix_time_unverified === true).length
+  const unverifiedCount = positions.filter(position => position.fix_time_unverified ||
+    (position.fix_time_suspect && !position.fix_time_ahead_of_clock)).length
   const health = describeTrackingHealth(status, phase, staleCount, unverifiedCount)
 
   const paused = phase === 'paused'
@@ -273,7 +274,9 @@ function decideTrackingHeadline(input: {
   if (checkOffLine !== null) issues.push(checkOffLine)
   // Keep the full safety count. A timestamp ahead of the laptop cannot establish an old fix.
   const aheadCount = positions.filter(position => position.device_cache_stale && position.fix_time_ahead_of_clock).length
-  const oldCount = staleCount - aheadCount
+  const oldCount = positions.filter(position => position.device_cache_stale && !position.fix_time_ahead_of_clock &&
+    !position.fix_time_suspect && !(position.timestamp_source === 'fix' && position.fix_time_unverified)).length
+  if (status.historyClockWarning) issues.push('A trail has a suspect position time and no current position. Confirm the location by radio')
   if (oldCount > 0) issues.push(`${oldCount} ${oldCount === 1 ? 'position' : 'positions'} out of date`)
   if (aheadCount > 0) issues.push(`${aheadCount} position ${aheadCount === 1 ? 'time' : 'times'} ahead of laptop clock`)
   if (unverifiedCount > 0) issues.push(`${unverifiedCount} position ${unverifiedCount === 1 ? 'time' : 'times'} not verified`)
@@ -308,6 +311,7 @@ function decideTrackingHeadline(input: {
     if (!(lost && entry.word.startsWith('Offline'))) name(entry.word, entry.rank)
   }
   if (staleCount > 0) name(`${staleCount} stale`, PROBLEM_RANK.stale)
+  if (status.historyClockWarning) name('Check trail time', PROBLEM_RANK.stale)
   if (stationaryCount > 0) name(`${stationaryCount} not moving`, PROBLEM_RANK.notMoving)
   if (checkOffCount > 0) name(`${checkOffCount} not-moving off`, PROBLEM_RANK.notMovingOff)
   if (input.ingestRejected > 0) name(`${input.ingestRejected} rejected`, PROBLEM_RANK.rejected)
@@ -444,7 +448,9 @@ function decideTrackingHeadline(input: {
 export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline {
   const { unlisted, confirmed } = useEnrolledDevices()
   const rosterProblem = unlisted.size ? `${unlisted.size} ${confirmed ? 'not listed' : 'roster unconfirmed'}` : undefined
-  const status = useTrackingStore((state) => state.status)
+  const connection = useTrackingStore((state) => state.status)
+  const historyClockWarning = useTrackingStore(state => state.snapshot.historyClockWarning)
+  const status = useMemo(() => ({ ...connection, historyClockWarning }), [connection, historyClockWarning])
   const positions = useTrackingStore((state) => state.snapshot.positions)
   const phase = useMissionStore((state) => state.phase)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
