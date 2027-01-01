@@ -288,7 +288,7 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     } finally { await db.prepareClose(); db.close() }
   })
 
-  it.each(['rename', 'unlink'] as const)('protects the captured bytes when a sync tool swaps a file at %s [DON-536]', async step => {
+  it.each(['rename', 'unlink', 'reoccupied'] as const)('protects the captured bytes when a sync tool swaps a file at %s [DON-536]', async step => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
     const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
     directories.push(profile, root)
@@ -310,10 +310,11 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       const native = require('node:fs/promises') as typeof import('node:fs/promises')
       const unlink = native.unlink
       const performRename = native.rename
-      const fault = step === 'rename'
+      const fault = step !== 'unlink'
         ? vi.spyOn(native, 'rename').mockImplementation(async (file, to) => {
           if (file === source) { await unlink(source); await writeFile(source, 'replacement') }
-          return performRename(file, to)
+          await performRename(file, to)
+          if (file === source && step === 'reoccupied') await writeFile(source, 'newer', { flag: 'wx' })
         })
         : vi.spyOn(native, 'unlink').mockImplementation(async file => {
           if (String(file).endsWith('/original')) { await unlink(target); await writeFile(target, 'replacement') }
@@ -327,8 +328,11 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       if (step === 'rename') {
         expect(await readFile(source, 'utf8')).toBe('replacement')
         await expect(readFile(state.pendingGpxMove!.holding!)).rejects.toMatchObject({ code: 'ENOENT' })
+      } else if (step === 'reoccupied') {
+        expect(await readFile(source, 'utf8')).toBe('newer')
+        expect(await readFile(state.pendingGpxMove!.holding!, 'utf8')).toBe('replacement')
       } else expect(await readFile(state.pendingGpxMove!.holding!, 'utf8')).toBe(bytes)
-      expect(await readFile(target, 'utf8')).toBe(step === 'rename' ? bytes : 'replacement')
+      expect(await readFile(target, 'utf8')).toBe(step === 'unlink' ? 'replacement' : bytes)
     } finally { await db.prepareClose(); db.close() }
   })
 
