@@ -17,11 +17,17 @@ for (const size of [{ width: 1180, height: 640 }, { width: 1440, height: 900 }])
       await page.getByTestId('mission-finish-btn').click()
       await page.getByTestId('mission-finish-dialog').getByRole('button', { name: 'Confirm Finish' }).click()
       await expect(page.getByTestId('mission-governance-card')).toContainText('Restored Mission')
+      // So does finishing it.
       await openMissionPanel(page)
       await markMissionsDamaged(page)
       const storage = page.getByTestId('mission-storage-state')
       await storage.scrollIntoViewIfNeeded()
       await expect(storage).toHaveText('Storage: Photo or marker records do not match')
+      const missionAdvice = page.getByTestId('mission-photo-records-conflict')
+      await missionAdvice.scrollIntoViewIfNeeded()
+      await expect(missionAdvice).toContainText('Leave the mission files untouched.')
+      await expect(missionAdvice).toBeInViewport({ ratio: 1 })
+      await expect(storage).toBeInViewport({ ratio: 1 })
       await shot(page, 'damaged-restore-mission')
 
       await openMissionReview(page)
@@ -51,7 +57,14 @@ for (const size of [{ width: 1180, height: 640 }, { width: 1440, height: 900 }])
         if (heading !== '') await page.getByTestId(`helicopter-heading-${slot}`).fill(heading)
         await page.getByTestId(`helicopter-save-${slot}`).click()
       }
-      await page.evaluate(() => window.__SARTRACKER_MAP__!.jumpTo({ center: [-9.5045, 52.062], zoom: 14 }))
+      // The screenshot is for a person to judge the label over real town detail, so let the map finish drawing.
+      // The wait is bounded: the public tile server must not decide whether the label checks below pass.
+      await page.evaluate(async () => {
+        const map = window.__SARTRACKER_MAP__!
+        const drawn = map.once('idle')
+        map.jumpTo({ center: [-9.5045, 52.062], zoom: 14 })
+        await Promise.race([drawn, new Promise((resolve) => setTimeout(resolve, 12_000))])
+      })
       // MapLibre accepted the label style and drew both labels.
       await expect.poll(() => page.evaluate(() => [...new Set(window.__SARTRACKER_MAP__!
         .queryRenderedFeatures({ layers: ['mission-helicopters-label'] })
