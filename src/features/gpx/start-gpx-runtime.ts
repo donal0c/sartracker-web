@@ -1,4 +1,5 @@
 import { folderPrefix } from './gpx-area-folders'
+import type { GpxSourceState } from './gpx-source-state'
 import type {
   GpxImportIssue,
   GpxMapProjectionPage,
@@ -161,7 +162,7 @@ export type GpxWatchNotice = {
   readonly message: string
 }
 
-export type GpxRuntimeState = {
+export type GpxRuntimeState = GpxSourceState & {
   readonly activeMissionId: string | null
   readonly imports: readonly GpxTrackImport[]
   readonly outings: readonly Outing[]
