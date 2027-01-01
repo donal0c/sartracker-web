@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MarkerDialog } from '../../src/components/marker-dialog'
 import { MAX_CASUALTY_TREATMENT_LOG_BYTES } from '../../src/features/markers/marker-draft'
 import { useMarkerStore } from '../../src/features/markers/marker-store'
+import { useMissionStore } from '../../src/features/mission/mission-store'
+import { useOutingStore } from '../../src/features/outings/outing-store'
 import { casualtyDraft, createMarkerDialogRuntime } from './marker-dialog-runtime-fixture'
 
 const UPDATE = 'Gave 2 puffs salbutamol 14:05'
@@ -26,6 +28,25 @@ describe('marker dialog draft safety [DON-348 M-69]', () => {
     act(() => root.unmount())
     host.remove()
     useMarkerStore.setState(useMarkerStore.getInitialState())
+  })
+
+  it('does not wait for stale outing controls while opening a clue on another mission', () => {
+    const mission = useMissionStore.getState()
+    const outings = useOutingStore.getState()
+    try {
+      act(() => {
+        useMissionStore.setState({ currentMission: { id: 'mission-1' } as never })
+        useOutingStore.setState({ activeMissionId: 'old', trailOutings: [{ id: 'm', label: 'Monday' }] as never })
+        runtime.controller.beginCreateFromDraft({ ...casualtyDraft(), type: 'clue' })
+      })
+      expect(host.textContent).not.toContain('Loading day choices')
+      expect((query('marker-save-btn') as HTMLButtonElement).disabled).toBe(false)
+    } finally {
+      act(() => {
+        useMissionStore.setState(mission)
+        useOutingStore.setState(outings)
+      })
+    }
   })
 
   it('adds a pending treatment update to the real save payload', async () => {

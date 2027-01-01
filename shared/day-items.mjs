@@ -19,6 +19,16 @@ function validId(id) {
 
 /** Preserve omitted fields on old writers. Explicit corrections must match the value seen on opening. */
 export function dayAssociation(input, existing, belongs) {
+  // Check stored links even on a change of type. Never discard corrupt evidence
+  // or present an impossible selection as the remedy for a damaged record.
+  if (existing?.received_day_id != null || existing?.search_day_ids_json != null) {
+    const invalid = 'The saved day link is invalid. No changes were saved. Check Mission → Outings and contact support.'
+    let previous
+    try {
+      previous = existing.received_day_id != null ? [existing.received_day_id] : areaDays(existing.search_day_ids_json)
+    } catch { throw new Error(invalid) }
+    if (previous.some(id => !validId(id) || !belongs(id))) throw new Error(invalid)
+  }
   const clue = input.type === 'clue'
   const field = clue ? 'received_day_id' : 'search_day_ids_json'
   const prior = existing?.[field] ?? null
@@ -35,7 +45,7 @@ export function dayAssociation(input, existing, belongs) {
     input.expected_day_revision !== existing.day_revision)) {
     throw new Error('Search day changed. Reopen this item before correcting it.')
   }
-  if (value === null) return null
+  if (value === prior || value === null) return value
   const ids = clue ? [value] : areaDays(value)
   if (ids.some(id => !validId(id) || !belongs(id))) {
     throw new Error('Choose a search day belonging to this mission.')

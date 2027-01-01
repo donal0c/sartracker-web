@@ -43,6 +43,36 @@ it.each(['hazard', 'ipp_lkp', 'casualty'] as const)('converts %s to a dated clue
   }
 })
 
+it('refuses to overwrite or silently clear corrupt historical links and explains how to proceed', async () => {
+  const userDataPath = await mkdtemp(join(tmpdir(), 'day-corrupt-'))
+  const store = createElectronMissionStore({ userDataPath }) as MissionStore & { close(): void }
+  try {
+    const { id: mission_id } = await store.createMission({ name: 'Training', start_time: '2026-03-16T08:00:00Z' })
+    const point = { mission_id, name: 'Print', type: 'clue' as const, lat: 52, lon: -9,
+      irish_grid_e: 483194, irish_grid_n: 581135, display_order: 0 }
+    const polygon = { mission_id, name: 'Ridge', type: 'search_area' as const, display_order: 1,
+      geometry_json: '{"type":"Polygon","coordinates":[[[-9,52],[-9.1,52],[-9.1,52.1],[-9,52]]]}' }
+    const marker = await store.upsertMarker(point)
+    const drawing = await store.upsertDrawing(polygon)
+    const db = new Database(join(userDataPath, 'mission-store.sqlite'))
+    try {
+      db.prepare("UPDATE markers SET received_day_id='missing' WHERE id=?").run(marker.id)
+      db.prepare("UPDATE drawings SET search_day_ids_json='broken' WHERE id=?").run(drawing.id)
+      const problem = /invalid.*Mission.*Outings.*support/i
+      await expect(store.upsertMarker({ ...point, id: marker.id, name: 'Edit' })).rejects.toThrow(problem)
+      await expect(store.upsertMarker({ ...point, id: marker.id, type: 'hazard', expected_day_revision: marker.day_revision! })).rejects.toThrow(problem)
+      await expect(store.upsertDrawing({ ...polygon, id: drawing.id, name: 'Edit' })).rejects.toThrow(problem)
+      await expect(store.upsertDrawing({ ...polygon, id: drawing.id, expected_day: 'broken',
+        expected_day_revision: drawing.day_revision!, search_day_ids_json: null })).rejects.toThrow(problem)
+      expect(await store.listMarkers(mission_id)).toMatchObject([{ name: 'Print', received_day_id: 'missing' }])
+      expect(await store.listDrawings(mission_id)).toMatchObject([{ name: 'Ridge', search_day_ids_json: 'broken' }])
+    } finally { db.close() }
+  } finally {
+    store.close()
+    await rm(userDataPath, { recursive: true, force: true })
+  }
+})
+
 it('keeps Tuesday entry, corrects the received day, validates associations and retains one reused area [DON-100]', async () => {
   const userDataPath = await mkdtemp(join(tmpdir(), 'day-items-'))
   const store = createElectronMissionStore({ userDataPath }) as MissionStore & { close(): void }

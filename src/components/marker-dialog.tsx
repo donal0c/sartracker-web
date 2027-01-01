@@ -1,5 +1,6 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
 import { useOutingStore } from '../features/outings/outing-store'
+import { useMissionStore } from '../features/mission/mission-store'
 import { LazyScreenBoundary } from './lazy-screen-boundary'
 
 import { isMarkerDialogDirty, useMarkerStore, type MarkerDialogState } from '../features/markers/marker-store'
@@ -87,8 +88,9 @@ function MarkerDialogBody({ dialog, controller }: {
   }
   const draft = dialog.draft
   const [dayReady, setDayReady] = useState(false)
-  const named = useOutingStore(s => !!s.trailOutings?.length)
-  const showDay = draft.type === 'clue' && (named || !!draft.receivedDay)
+  const mission = useMissionStore(s => s.currentMission?.id ?? s.governanceMission?.id)
+  const named = useOutingStore(s => s.activeMissionId === mission && !!s.trailOutings?.length)
+  const showDay = draft.type === 'clue' && (named || draft.receivedDay != null)
   const openSavedAttachment = controller.openSavedAttachment
   const canOpenAttachment = openSavedAttachment !== undefined && dialog.mode === 'edit'
     && draft.attachmentPath !== null && draft.attachmentPath === dialog.baselineDraft.attachmentPath

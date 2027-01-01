@@ -25,10 +25,10 @@ export default function DayFields({ type, id, value, entered, change, disabled, 
     onReady?.(true)
     return () => onReady?.(false)
   }, [onReady])
-  if (!days?.length && !value) return null
+  if (!days?.length && value == null) return null
   let selected: readonly string[] = []
   let malformed = false
-  try { selected = clue ? value ? [value] : [] : areaDays(value) } catch { malformed = true }
+  try { selected = clue ? value != null ? [value] : [] : areaDays(value) } catch { malformed = true }
   const unresolved = malformed || selected.some(day => !days?.some(d => d.id === day))
   const hidden = selected.length > 0 && selected.every(day => off.some(d => d.id === day && d.devices === null)
     || !!id && excluded.includes(dayItemKey(day, { id, type })))
@@ -36,7 +36,7 @@ export default function DayFields({ type, id, value, entered, change, disabled, 
   const choices = days?.map(day => ({ id: day.id, name: labels.size === days.length
     ? day.label : day.label + ' · ' + formatOperatorLocalTimestamp(day.started_at) }))
   return <fieldset disabled={disabled || unresolved} className="col-span-full space-y-1 text-sm">
-    {unresolved ? <p role="alert">Cannot verify the saved day. Check Mission → Outings. The link will be retained.</p>
+    {unresolved ? <p role="alert">Cannot verify the saved day. Check Mission → Outings. If the stored link is invalid, changes cannot be saved. Contact support if this persists.</p>
       : clue ? <label>Day received
         <select className="sar-input mt-1 w-full" value={value ?? ''} aria-label="Day received"
           onChange={event => change(event.target.value || null)}>

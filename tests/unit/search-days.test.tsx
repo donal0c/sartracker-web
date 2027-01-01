@@ -115,6 +115,8 @@ it('keeps malformed historical areas visible and warns without crashing their ed
   try {
     act(() => root.render(<DayFields type="search_area" id="a" value="bad" change={vi.fn()} />))
     expect(host.querySelector('[role=alert]')?.textContent).toContain('Cannot verify')
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('invalid')
+    expect(host.querySelector('[role=alert]')?.textContent).not.toContain('will be retained')
   } finally { act(() => root.unmount()) }
 })
 
