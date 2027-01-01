@@ -1,10 +1,12 @@
 import type { DotBlock } from '../tracking/exact-dot-history'
+import type { TrackingSnapshot } from '../tracking/tracking-types'
 import type { ExactBreadcrumbDotState } from '../tracking/exact-breadcrumb-dot-controller'
 
 /** A null device list hides the entire outing, including later arrivals. */
 export type DayOmission = { readonly id: string; readonly devices: readonly string[] | null }
 export type DayWindow = { readonly id: string; readonly started_at: string; readonly ended_at: string | null }
 export type DayFilter = {
+  readonly lines: WeakMap<TrackingSnapshot['breadcrumbs'], TrackingSnapshot['breadcrumbs']>
   readonly allows: (device: string, time: number) => boolean
   readonly blocks: WeakMap<DotBlock, DotBlock | null>
   readonly continuity: WeakMap<object, object>
@@ -21,7 +23,7 @@ export function createDayFilter(days: readonly DayWindow[], omissions: readonly 
   }).sort((a, b) => a.start - b.start)
   if (!windows.length) return null
   return {
-    blocks: new WeakMap(), continuity: new WeakMap(),
+    lines: new WeakMap(), blocks: new WeakMap(), continuity: new WeakMap(),
     allows(device, time) {
       let low = 0
       let high = windows.length

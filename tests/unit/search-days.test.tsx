@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { SearchDayControls } from '../../src/components/search-day-controls'
 import { useCoverageFilterStore, selectCoverageChunkKeys } from '../../src/features/tracking/coverage-filter-store'
 import { createDayFilter, projectDayDots } from '../../src/features/outings/search-day-filter'
-import { createTrackingFeatureCollection } from '../../src/features/tracking/tracking-geojson'
+import { createBreadcrumbFeatureCollection, createTrackingFeatureCollection } from '../../src/features/tracking/tracking-geojson'
+import type { TrackingSnapshot } from '../../src/features/tracking/tracking-types'
 import { assembleDotHistory } from '../../src/features/tracking/exact-dot-history'
 import { createTrailBoundaries } from '../../shared/trail-path.mjs'
 
@@ -22,6 +23,29 @@ const filters = useCoverageFilterStore.getState()
 afterEach(() => {
   filters.resetMission(null)
   vi.unstubAllGlobals()
+})
+
+it('reuses unchanged day lines on redraw and invalidates on fixes, selection, boundaries or style', () => {
+  const day = createDayFilter(days, [{ id: 'm', devices: null }])!
+  const allows = vi.fn(day.allows)
+  const trailDayFilter = { ...day, allows }
+  const breadcrumbs = [start, next, '2026-03-17T08:01:00Z'].map((timestamp, i) =>
+    ({ device_id: 'a', timestamp, lat: 52, lon: -9 + i / 10000, id: String(i) }))
+  const snapshot = { devices: [], positions: [], breadcrumbs, trailDayFilter,
+    trailBoundaries: createTrailBoundaries([], days, [], [], []) } as unknown as TrackingSnapshot
+  const draw = (s: TrackingSnapshot) => createBreadcrumbFeatureCollection(s, 1200000).features
+  const first = draw(snapshot)
+  expect(first[0]?.geometry.type).toBe('LineString')
+  expect(draw({ ...snapshot, devices: [], positions: [] })[0]).toBe(first[0])
+  expect(allows).toHaveBeenCalledTimes(3)
+  expect(draw({ ...snapshot, trailBoundaries: createTrailBoundaries(['2026-03-17T08:00:30Z'], days, [], [], []) })).toHaveLength(2)
+  expect(createBreadcrumbFeatureCollection(snapshot, 1200000, { deviceColors: { a: '#abcdef' } })
+    .features[0]?.properties.color).toBe('#abcdef')
+  expect(allows).toHaveBeenCalledTimes(3)
+  expect(draw({ ...snapshot, breadcrumbs: snapshot.breadcrumbs.slice(0, 2) })[0]?.geometry.type).toBe('Point')
+  expect(allows).toHaveBeenCalledTimes(5)
+  expect(draw({ ...snapshot, trailDayFilter: createDayFilter(days, [{ id: 't', devices: null }]) })[0]?.geometry)
+    .toEqual({ type: 'Point', coordinates: [-9, 52] })
 })
 
 it('selects one tracker on one day, keeps outside fixes, and resets on mission change', () => {
