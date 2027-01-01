@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -129,6 +130,38 @@ describe('official map freshness and required-view qualification', () => {
     }
   })
 
+  it('withdraws legacy readiness even with a matching file identity and digest [DON-532]', async () => {
+    const { store, packagePath } = await createFixture(PNG_A)
+    await store.saveAppSettings(createPackageDraft(packagePath))
+    const db = new Database(packagePath)
+    try { db.exec("INSERT INTO metadata VALUES ('crs', 'EPSG:3395')") } finally { db.close() }
+    // Simulate the former validator, which recorded the exact wrong-grid file as trusted.
+    const settingsPath = path.join(temporaryDirectory!, 'settings.json')
+    const saved = JSON.parse(await readFile(settingsPath, 'utf8')) as AppSettings
+    const stat = fs.statSync(packagePath, { bigint: true })
+    Object.assign(saved.officialMaps.packages[0]!.attestation!, {
+      identity: [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':'),
+      sha256: createHash('sha256').update(await readFile(packagePath)).digest('hex'),
+    })
+    await writeFile(settingsPath, JSON.stringify(saved))
+    const reopened = createStore(temporaryDirectory!)
+    await reopened.mapInstaller.recover()
+    expect((await reopened.loadAppSettings()).officialMaps.packages[0]).toMatchObject({
+      status: 'invalid', message: expect.stringContaining('Web Mercator'),
+    })
+    const proxy = createProxy(async () => saved)
+    try {
+      await expect(proxy.fetchOfficialMapTile(TILE_URL)).rejects.toThrow('Official map package is unreadable.')
+      await expect(proxy.checkOfficialMapView({
+        mapId: 'official_discovery_topo', bounds: TARGET_BOUNDS, zoom: TARGET_TILE.z,
+      })).rejects.toThrow('no longer matches its validation')
+    } finally { proxy.close() }
+    const resaved = await reopened.saveAppSettings(createPackageDraft(packagePath))
+    expect(resaved.officialMaps.packages[0]).toMatchObject({
+      status: 'invalid', message: expect.stringContaining('Web Mercator'),
+    })
+  })
+
   it('withdraws readiness after a registered package disappears', async () => {
     const { store, packagePath } = await createFixture(PNG_A)
     const saved = await store.saveAppSettings(createPackageDraft(packagePath))
@@ -246,10 +279,11 @@ describe('official map freshness and required-view qualification', () => {
     const credentials = await readFile(credentialsPath)
     const originalSettings = await readFile(path.join(userDataPath, 'settings.json'))
     const proxy = createProxy(() => store.loadAppSettings())
+    let chosenPath = replacementPath
     const fileSystem = createElectronFileSystem({
       mapInstaller: store.mapInstaller,
       dialog: {
-        showOpenDialog: async () => ({ canceled: false, filePaths: [replacementPath] }),
+        showOpenDialog: async () => ({ canceled: false, filePaths: [chosenPath] }),
       },
       getBrowserWindow: () => null,
       shell: { openPath: async () => '' },
@@ -274,6 +308,18 @@ describe('official map freshness and required-view qualification', () => {
       const malformed = path.join(userDataPath, 'malformed.mbtiles')
       await writeFile(malformed, 'invalid')
       await expect(fileSystem.importOfficialMapPackage({ ...request, sourcePath: malformed })).rejects.toThrow()
+      const wrongGrid = path.join(rootPath, 'world-mercator.mbtiles')
+      createMbtilesPackage(wrongGrid, [{ x: TARGET_TILE.x, y: TARGET_TILE.y, bytes: PNG_B }])
+      const db = new Database(wrongGrid)
+      try { db.exec("INSERT INTO metadata VALUES ('crs', 'EPSG:3395')") } finally { db.close() }
+      chosenPath = wrongGrid
+      await fileSystem.chooseOfficialMapPackagePath()
+      await expect(fileSystem.importOfficialMapPackage({ ...request, sourcePath: wrongGrid }))
+        .rejects.toThrow(/Web Mercator/)
+      await expectPrevious()
+      expect(await readdir(path.dirname(packagePath))).toEqual([path.basename(packagePath)])
+      chosenPath = replacementPath
+      await fileSystem.chooseOfficialMapPackagePath()
       for (const phase of ['copy', 'integrity', 'tiles', 'hash']) {
         await expect(fileSystem.importOfficialMapPackage(request, (progress) => {
           if (progress.phase === phase && (phase === 'integrity' || progress.completed > 0)) void store.mapInstaller.cancel()

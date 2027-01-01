@@ -1205,6 +1205,7 @@
           <h3 id="discovery-setup">One-time setup (desktop app)</h3>
           <ol>
             <li>Use one licensed Discovery colour map with its position built in (<code>.tif</code> or <code>.tiff</code>), or a prepared <code>.mbtiles</code> file. Both work offline.</li>
+            <li>Prepared files must use Web Mercator (EPSG 3857) with TMS rows. If the app reports an unsupported grid, ask for a new export. Always compare familiar landmarks with a trusted map. The app cannot detect a missing or incorrect grid label by looking at the pictures.</li>
             <li>Open <strong>Settings → Mapping</strong>.</li>
             <li>For offline maps alone, leave the online source at <strong>None</strong>. If you also use the optional online service, press <strong>Choose MapGenie File</strong> and select the team’s private source file.</li>
             <li><strong>Install maps between missions.</strong> If a mission is running, paused or awaiting recovery, <strong>Add Discovery map</strong> is unavailable. Wait until the mission is finished. Pausing it does not enable installation.</li>
