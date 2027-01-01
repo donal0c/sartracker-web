@@ -51,6 +51,57 @@ async function startRuntime(options: {
 }
 
 describe('watched GPX folders survive a restart [DON-337]', () => {
+  it.each(['switch', 'reenable'])('keeps one tree read across %s and drops stale paths [DON-536]', async action => {
+    const { store } = createSavedWatches()
+    vi.mocked(store.loadWatchedFolders).mockResolvedValue({ paths: ['/drop'], areaRoot: '/drop', warning: null })
+    let finish!: () => void
+    const scanAreaTree = vi.fn().mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ paths: ['/drop/A/stale.gpx'] })
+    })).mockResolvedValue({ paths: ['/drop/A/current.gpx'] })
+    const runtime = await startRuntime({ watchedFolderStore: store, scanAreaTree })
+    await runtime.controller.refreshMission('m')
+    const held = runtime.controller.resumeWatchedDirectories()
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    if (action === 'switch') await runtime.controller.refreshMission('other')
+    else {
+      await runtime.controller.setAreaRoot!(null)
+      await runtime.controller.setAreaRoot!('/drop')
+    }
+    const next = runtime.controller.resumeWatchedDirectories()
+    const calls = scanAreaTree.mock.calls.length
+    finish()
+    await expect(held).resolves.toMatchObject({ outcome: 'stale' })
+    expect(calls).toBe(1)
+    await expect(next).resolves.toMatchObject({ outcome: 'refused' })
+    expect(runtime.importGpxEvidencePaths).not.toHaveBeenCalled()
+    await runtime.controller.rescanWatchedDirectories()
+    expect(runtime.importGpxEvidencePaths).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      missionId: action === 'switch' ? 'other' : 'm', paths: ['/drop/A/current.gpx'],
+    }))
+  })
+
+  it('propagates refusal if a manual import starts while a tree read is in flight [DON-536]', async () => {
+    const { store } = createSavedWatches()
+    vi.mocked(store.loadWatchedFolders).mockResolvedValue({ paths: ['/drop'], areaRoot: '/drop', warning: null })
+    let finishScan!: () => void
+    let finishImport!: () => void
+    const scanAreaTree = vi.fn(() => new Promise<{ paths: string[] }>(resolve => {
+      finishScan = () => resolve({ paths: ['/drop/A/held.gpx'] })
+    }))
+    const worker = vi.fn(() => new Promise(resolve => { finishImport = () => resolve({ imports: [] }) }))
+    const runtime = await startRuntime({ watchedFolderStore: store, scanAreaTree, importGpxEvidencePaths: worker })
+    await runtime.controller.refreshMission('m')
+    const scan = runtime.controller.rescanWatchedDirectories(undefined, 'manual')
+    const manual = runtime.controller.importPaths(['/other.gpx'])
+    finishScan()
+    await expect(scan).resolves.toMatchObject({ outcome: 'refused', imports: [] })
+    expect(runtime.state()?.areaScanWarning).toMatch(/busy/i)
+    expect(worker).toHaveBeenCalledTimes(1)
+    finishImport()
+    await manual
+    expect(runtime.state()?.areaScanWarning).toMatch(/busy/i)
+  })
+
   it('keeps a recovered scope warning through unrelated saves until explicitly resolved [DON-536]', async () => {
     const { store } = createSavedWatches()
     vi.mocked(store.loadWatchedFolders).mockResolvedValue({ paths: ['/drop'], warning: null, pendingAreaRoot: '/drop' })

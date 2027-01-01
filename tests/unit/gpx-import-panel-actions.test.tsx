@@ -283,6 +283,7 @@ describe('GPX operator action results [DON-274]', () => {
     await act(async () => { finish({ outcome: 'imported', imports: [{ id: 'a' }] }) })
     expect(status()).toContain('Retry after it finishes')
     expect(status()).not.toContain('found no new')
+    expect(useGpxStore.getState().actionResults[0]?.tone).toBe('problem')
   })
 
   it('does not dispatch a held chooser selection into another mission', async () => {

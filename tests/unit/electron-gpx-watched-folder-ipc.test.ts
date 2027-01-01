@@ -114,6 +114,42 @@ function startAppRun(userDataPath: string, chosenDirectory: string | null, logge
 }
 
 describe('watched GPX folders through IPC across a restart [DON-337]', () => {
+  it.each(['scan', 'preview'])('keeps watch changes available while a %s holds the single tree reader [DON-536]', async action => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, root)
+    const { bridge } = startAppRun(profile, root)
+    await bridge.chooseGpxDirectoryPath()
+    for (const missionId of ['a', 'b']) {
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root] })
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root], areaRoot: root })
+    }
+    const native = require('node:fs/promises') as typeof import('node:fs/promises')
+    const open = native.opendir
+    let resume!: () => void
+    const held = vi.spyOn(native, 'opendir').mockImplementationOnce(async directory => {
+      await new Promise<void>(resolve => { resume = resolve })
+      return open(directory)
+    })
+    try {
+      const read = action === 'scan' ? bridge.scanGpxAreaTree('a', root) : bridge.previewGpxAreaTree('a', root)
+      await vi.waitFor(() => expect(resume).toBeDefined())
+      await bridge.saveWatchedGpxFolders({ missionId: 'a', paths: [root], areaRoot: null })
+      await expect(bridge.loadWatchedGpxFolders('b')).resolves.toMatchObject({ areaRoot: root })
+      await expect(bridge.scanGpxAreaTree('a', root)).rejects.toThrow(/enable/i)
+      await expect(bridge.scanGpxAreaTree('b', root)).rejects.toThrow(/in progress/i)
+      await expect(bridge.previewGpxAreaTree('b', root)).rejects.toThrow(/in progress/i)
+      expect(held).toHaveBeenCalledTimes(1)
+      resume()
+      await read
+      await expect(bridge.scanGpxAreaTree('a', root)).rejects.toThrow(/enable/i)
+      await expect(bridge.scanGpxAreaTree('b', root)).resolves.toMatchObject({ paths: [] })
+    } finally {
+      resume?.()
+      held.mockRestore()
+    }
+  })
+
   it('imports a nested GPX through preload, real IPC validation and worker, retaining the area check [DON-536]', async () => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
     const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))

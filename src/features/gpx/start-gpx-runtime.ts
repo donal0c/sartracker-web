@@ -253,7 +253,8 @@ export async function startGpxRuntime(
   let refreshToken = 0
   let missionGeneration = 0
   let areaGeneration = 0
-  let readingArea: number | null = null
+  // A change of scope invalidates results but cannot interrupt a drive read.
+  let readingArea = false
   let pendingArea: { root: string | null; missionToken: number } | null = null
   // Saves wait for the mission's saved watches to be restored, and run one at
   // a time, each writing that mission's list as it stands then, even after the
@@ -584,7 +585,7 @@ export async function startGpxRuntime(
       return await controller.rescanWatchedDirectories()
     },
     rescanWatchedDirectories: async (onFolderImported, trigger = 'automatic') => {
-      if (state.importing || readingArea === areaGeneration) {
+      if (state.importing || (readingArea && state.areaRoot)) {
         return operationResult('refused')
       }
       const retryMap = trigger === 'manual' && state.mapCountScope === 'stale'
@@ -616,12 +617,12 @@ export async function startGpxRuntime(
         const tree = directoryPath === state.areaRoot
         if (areaToken !== areaGeneration) return operationResult('stale', imported, failures)
         // A preceding flat folder may have yielded to another rescan.
-        if (tree && readingArea === areaToken) return operationResult('refused', imported, failures)
+        if (tree && readingArea) return operationResult('refused', imported, failures)
         try {
           let result: GpxImportOperationResult
           if (tree) {
             if (!watchSource.scanAreaTree) throw new Error('GPX area scanning is unavailable.')
-            readingArea = areaToken
+            readingArea = true
             const listing = await watchSource.scanAreaTree(missionId, directoryPath)
             if (areaToken !== areaGeneration) return operationResult('stale', imported, failures)
             if (listing.warning) areaIncomplete = true
@@ -671,7 +672,7 @@ export async function startGpxRuntime(
           folderFailureNotices.push(describeUnopenableWatchedFolder(directoryPath, error))
           hadFailure = true
         } finally {
-          if (tree && readingArea === areaToken) readingArea = null
+          if (tree) readingArea = false
         }
       }
 

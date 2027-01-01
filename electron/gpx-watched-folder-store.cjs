@@ -35,6 +35,7 @@ function createGpxWatchedFolderStore(options) {
   const backupPath = path.join(options.userDataPath, WATCHED_FOLDERS_BACKUP_FILE_NAME)
   const auditPath = path.join(options.userDataPath, WATCHED_FOLDERS_AUDIT_FILE_NAME)
   let queue = Promise.resolve()
+  let readingTree = false
 
   /**
    * Runs one operation after every earlier one has settled.
@@ -87,6 +88,17 @@ function createGpxWatchedFolderStore(options) {
       }
       if (action === 'scan' && file.missions[missionId].areaRoot !== root) {
         throw new Error('Enable scanning subfolders for this mission first.')
+      }
+      if (action === 'scan' || action === 'preview') {
+        // The traversal is independent of the settings queue. Refuse rather
+        // than queue an authorised read that could be revoked while waiting.
+        if (readingTree) throw new Error('A GPX subfolder check is in progress. Try again when it finishes.')
+        readingTree = true
+        try {
+          return await areaFolderOperation({ action, root, userDataPath: options.userDataPath })
+        } finally {
+          readingTree = false
+        }
       }
       const attemptId = randomUUID()
       return areaFolderOperation({
