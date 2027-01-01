@@ -5,11 +5,11 @@ const path = require('node:path')
 
 /** One plain folder name. Avoid normalized paths that would watch a different folder. */
 function allowedName(root, name) {
-  return typeof name === 'string' && name.length > 0 && name.length <= 255
+  return typeof name === 'string' && name.length > 0 && Buffer.byteLength(name) <= 255
     && name === name.trim() && !name.startsWith('.') && !name.endsWith('.')
     && !/[\\/:*?"<>|\p{Cc}\p{Cf}\p{Cs}]/u.test(name)
     && !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/iu.test(name)
-    && path.join(root, name).length <= 4096
+    && Buffer.byteLength(path.join(root, name)) <= 4096
 }
 
 /** Reject private application data and folders that could expose it. */
@@ -39,8 +39,10 @@ async function areaFolderOperation({ root, name, action, userDataPath, record })
     let scanned = 0
     for await (const entry of await fs.opendir(resolved)) {
       if (++scanned > 5000) { incomplete = true; break }
-      if (entry.isSymbolicLink()) incomplete = true
-      if (!entry.isDirectory()) continue
+      if (!entry.isDirectory()) {
+        if (!entry.isFile()) incomplete = true
+        continue
+      }
       if (!allowedName(root, entry.name)) { incomplete = true; continue }
       if (names.length === 100) { incomplete = true; break }
       names.push(entry.name)
@@ -48,7 +50,7 @@ async function areaFolderOperation({ root, name, action, userDataPath, record })
     return { names: names.sort((a, b) => a.localeCompare(b)), incomplete }
   }
   if (!allowedName(root, name)) {
-    throw new Error('Use one plain folder name without a path, leading dot or extra space.')
+    throw new Error('Use one plain folder name up to 255 bytes without a path, leading dot or extra space. The full path must fit 4096 bytes.')
   }
   const child = path.join(root, name)
   if (action === 'create') {
@@ -67,7 +69,7 @@ async function areaFolderOperation({ root, name, action, userDataPath, record })
         }
         await fs.mkdir(path.join(base, name), { mode: 0o700 })
       } catch (error) {
-        const reason = error.code === 'EEXIST'
+        const reason = error.code === 'ENAMETOOLONG' ? 'The folder path is too long. Choose a shorter name or location.' : error.code === 'EEXIST'
           ? 'That name is already in use. Refresh the list or choose another name.'
           : 'Could not create the folder. Check the watched location, disk space and permissions.'
         try {

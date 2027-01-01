@@ -1,34 +1,48 @@
 import { useEffect, useRef, useState } from 'react'
 import type { GpxImportSource } from '../infrastructure/gpx-import-source/tauri-gpx-import-source'
 import { folderName, folderPrefix } from '../features/gpx/gpx-area-folders'
-import { clearRefusedGpxChange, recordRefusedGpxChange, useGpxStore } from '../features/gpx/gpx-store'
+import { beginGpxAction, recordGpxActionResult, useGpxStore, type GpxActionRequest } from '../features/gpx/gpx-store'
 import { useMissionStore } from '../features/mission/mission-store'
 
 const button = 'rounded-lg border border-stone-500 bg-stone-800 px-2 py-1 font-semibold disabled:opacity-50'
 const field = 'min-w-0 rounded-lg border border-stone-600 bg-stone-950 px-2 py-1.5'
 
+/** Only an open, live mission can widen a folder watch. */
+function readOnly(state: ReturnType<typeof useMissionStore.getState>) {
+  const mission = state.currentMission
+  return (state.phase !== 'active' && state.phase !== 'paused') || !mission
+    || (mission.status !== 'active' && mission.status !== 'paused')
+    || (mission.storage_state !== undefined && mission.storage_state !== 'live')
+}
+
 /** Lists only on request. Folder creation and watching are separate deliberate actions. */
-export function GpxAreaFolders({ missionId, root, roots, source, disabled, chooseRoot, watch }: {
+export function GpxAreaFolders({ missionId, root, roots, source, disabled: unavailable, chooseRoot, watch }: {
   readonly missionId: string
   readonly root: string
   readonly roots: readonly string[]
   readonly source: NonNullable<GpxImportSource['areaFolders']>
   readonly disabled: boolean
   readonly chooseRoot: (path: string) => void
-  readonly watch: (path: string) => Promise<void>
+  readonly watch: (path: string, request: GpxActionRequest) => Promise<void>
 }) {
+  const disabled = useMissionStore(readOnly) || unavailable
   const [name, setName] = useState('')
   const [listing, setListing] = useState<{ names: readonly string[]; incomplete: boolean } | null>(null)
   const [created, setCreated] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const locked = useRef(false)
+  const byteCount = new TextEncoder()
+  const nameError = byteCount.encode(name).length > 255 || byteCount.encode(folderPrefix(root) + name).length > 4096
+    ? 'Shorten the folder name. Use up to 255 bytes for the name and 4096 bytes for the full path.' : null
   const generation = useRef(0)
   useEffect(() => {
     const unsubscribe = useGpxStore.subscribe((next, prev) => {
-      if (next.activeMissionId !== prev.activeMissionId || !next.watchedDirectories.includes(root)) generation.current++
+      if (next.activeMissionId !== prev.activeMissionId || next.controller !== prev.controller
+        || !next.watchedDirectories.includes(root)) generation.current++
     })
     const stop = useMissionStore.subscribe((next, prev) => {
-      if (next.currentMission?.id !== prev.currentMission?.id) generation.current++
+      if (next.currentMission?.id !== prev.currentMission?.id || readOnly(next)) generation.current++
     })
     const invalidate = () => { generation.current++ }
     return () => { invalidate(); unsubscribe(); stop() }
@@ -39,9 +53,11 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled, choos
     const token = generation.current
     const current = () => token === generation.current && useGpxStore.getState().activeMissionId === missionId
       && useGpxStore.getState().watchedDirectories.includes(root) && useMissionStore.getState().currentMission?.id === missionId
-    if (!current() || busy || disabled) return
+    const mission = useMissionStore.getState()
+    if (!current() || locked.current || disabled || readOnly(mission)) return
+    locked.current = true
     setBusy(true)
-    const key = JSON.stringify(['area', missionId, root, child, action])
+    const request = beginGpxAction(missionId, mission.currentMission?.name ?? null)
     try {
       if (action === 'list') {
         setListing(null)
@@ -50,7 +66,10 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled, choos
         if (current()) setListing(result)
       } else if (action === 'create') {
         await source.create(missionId, root, child)
-        if (!current()) throw new Error('Created ' + child + ' in ' + root + '. Check the folder before watching it.')
+        if (!current()) {
+          recordGpxActionResult(request, { tone: 'done', message: 'Created ' + child + ' in ' + root + '. Check the folder before watching it.' })
+          return
+        }
         setName('')
         setCreated(child)
         setListing(null)
@@ -60,18 +79,16 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled, choos
         const state = useGpxStore.getState()
         if (state.watchedDirectories.length >= 50) throw new Error('This mission already watches 50 folders.')
         if (state.importing || state.loading) throw new Error('Wait for GPX to finish loading, then choose Watch again.')
-        await watch(path)
+        await watch(path, request)
       }
-      if (current()) {
-        clearRefusedGpxChange(key)
-        setProblem(null)
-      }
+      if (current()) setProblem(null)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       const message = 'GPX folders · ' + reason.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
       if (current()) setProblem(message)
-      recordRefusedGpxChange({ missionId, key, message })
+      else recordGpxActionResult(request, { tone: 'problem', message })
     } finally {
+      locked.current = false
       setBusy(false)
     }
   }
@@ -93,12 +110,13 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled, choos
       <button type="button" className={button} disabled={disabled || busy} data-testid="gpx-area-list"
         onClick={() => void run('list')}>{listing ? 'Refresh folders' : 'Find subfolders'}</button>
       <div className="flex gap-2">
-        <input aria-label="New area folder" placeholder="New folder, e.g. SA1" value={name} maxLength={255}
+        <input aria-label="New area folder" placeholder="New folder, e.g. SA1" value={name}
           data-testid="gpx-area-name" disabled={disabled || busy} className={field + ' flex-1'}
-          onChange={event => setName(event.target.value)} />
-        <button type="button" className={button} disabled={disabled || busy || !name.trim()}
+          onChange={event => { setName(event.target.value); setProblem(null) }} />
+        <button type="button" className={button} disabled={disabled || busy || !name.trim() || !!nameError}
           data-testid="gpx-area-create" onClick={() => void run('create', name)}>Create folder</button>
       </div>
+      {nameError && <p role="alert" className="font-semibold text-rose-300">{nameError}</p>}
       {busy && <p role="status">Checking folders…</p>}
       {problem && <p role="alert" data-testid="gpx-area-error" className="break-all font-semibold text-rose-300">{problem}</p>}
       {created && <p role="status" className="break-all">Created {created}.{!roots.includes(folderPrefix(root) + created) && ' Choose Watch to import files from it.'}</p>}

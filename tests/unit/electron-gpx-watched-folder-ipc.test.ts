@@ -103,8 +103,10 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     const open = vi.fn().mockRejectedValue(new Error('Directory handle refused'))
     const module = { exports: {} as { areaFolderOperation: (input: unknown) => Promise<string> } }
     runInNewContext(readFileSync('electron/gpx-area-folders.cjs', 'utf8'), {
-      module, process: { platform: 'win32' },
-      require: (specifier: string) => specifier === 'node:fs/promises' ? { ...fs, open } : require(specifier),
+      module, Buffer, process: { platform: 'win32' },
+      require: (specifier: string) => specifier === 'node:fs/promises' ? { ...fs, open,
+        opendir: async () => [{ isFile: () => false, isDirectory: () => false, isSymbolicLink: () => false, name: 'possibly child' }],
+      } : createRequire(path.resolve('electron/gpx-area-folders.cjs'))(specifier),
     })
     const record = vi.fn(async (event: string) => {
       if (event === 'gpx_area_folder_failed') throw new Error('Audit unavailable')
@@ -114,6 +116,10 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     expect(open).not.toHaveBeenCalled()
     expect(record).toHaveBeenCalledWith('gpx_area_folder_created')
     await expect(module.exports.areaFolderOperation(input)).rejects.toThrow(/already in use.*record/i)
+    await expect(module.exports.areaFolderOperation({ ...input, action: 'list' })).resolves.toMatchObject({ incomplete: true })
+    const count = record.mock.calls.length
+    await expect(module.exports.areaFolderOperation({ ...input, name: 'Á'.repeat(130) })).rejects.toThrow(/255 bytes/)
+    expect(record.mock.calls).toHaveLength(count)
   })
 
   it('leaves storage untouched on an audit refusal or missing volume [DON-536]', async () => {
@@ -159,6 +165,12 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     const child = await next.bridge.checkGpxAreaFolder('m', root, 'SA2')
     await next.bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [root, child] })
     expect((await startAppRun(profile, null).bridge.loadWatchedGpxFolders('m')).paths).toEqual([root, child])
+    await writeFile(path.join(child, 'new.gpx'), '<gpx/>')
+    expect((await next.fileSystem.listWatchedGpxDirectoryPaths(child)).paths).toEqual([path.join(child, 'new.gpx')])
+    await next.bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [child] })
+    const last = startAppRun(profile, null)
+    expect((await last.bridge.loadWatchedGpxFolders('m')).paths).toEqual([child])
+    expect((await last.fileSystem.listWatchedGpxDirectoryPaths(child)).paths).toEqual([path.join(child, 'new.gpx')])
   })
 
   it('reports partial discovery and refuses replaced folders, private storage and removed roots [DON-536]', async () => {

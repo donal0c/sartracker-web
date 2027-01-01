@@ -40,6 +40,7 @@ const GpxAreaFolders = lazy(async () => {
   try {
     return { default: (await import('./gpx-area-folders')).GpxAreaFolders }
   } catch {
+    console.error('GPX area folder controls could not be loaded.')
     return { default: () => <p role="alert">Area folders could not open. Use Watch Folder to choose a subfolder directly.</p> }
   }
 })
@@ -320,11 +321,11 @@ export function GpxImportPanel() {
                   root={areaRoot ?? ''} roots={watchedDirectories} missionId={activeMissionId}
                   source={gpxImportSource.areaFolders} disabled={!canImport}
                   chooseRoot={path => setChosenRoot(path ? { mission: activeMissionId, path } : null)}
-                  watch={async path => {
-                    if (!controller) throw new Error('GPX is not ready. Retry when the mission opens.')
-                    const request = beginRequest(activeMissionId)
+                  watch={async (path, request) => {
+                    const liveController = useGpxStore.getState().controller
+                    if (!liveController || liveController !== controller) throw new Error('GPX is not ready. Retry when the mission opens.')
                     const startedAt = operationStart()
-                    const result = await controller.addWatchedDirectory(path)
+                    const result = await liveController.addWatchedDirectory(path)
                     revealNewGpxImportsOnMap(result, startedAt, activeMissionId)
                     recordGpxActionResult(request, describeImportResult(result, 'Watching ' + path))
                   }} />

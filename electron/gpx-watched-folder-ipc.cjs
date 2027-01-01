@@ -34,7 +34,7 @@ function registerGpxWatchedFolderHandlers(options) {
         fileSystem.assertWatchableGpxDirectory(root)
         return await watchedFolderStore.areaFolder(action, missionId, root, name)
       } catch (error) {
-        await warn('gpx_area_folder_failed', { action })
+        await warn('gpx_area_folder_failed', { action, code: /^[A-Z0-9_]{1,30}$/.test(error?.code ?? '') ? error.code : 'REFUSED' })
         if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
           throw new Error('The GPX folder is unavailable. Reconnect the drive or check the location, then refresh the folders.')
         }
