@@ -3,6 +3,7 @@ import { openMissionSections } from './helpers/mission-sections'
 import { expandAllLayers } from './helpers/layers'
 import { readFileSync } from 'node:fs'
 import { captureAndRegister, captureElementAndRegister } from './visual/helpers/verification-manifest'
+import { startMission } from './visual/helpers/test-setup'
 import { closeMissionPanel, openMissionPanel, openMissionReview, openWorkspacePanel } from './helpers/workspace-panels'
 
 test.describe('M22 GPX import parity', () => {
@@ -138,6 +139,72 @@ test.describe('M22 GPX import parity', () => {
       verificationPrompt: 'Verify the GPX panel: 1. Count says 2 listed · 2 on map. 2. Both before and after tracks appear. 3. An error names malformed.gpx. 4. Import control no longer says Importing. Browser controls may be disabled.',
       playwrightAssertions: ['Valid files before and after malformed source remain visible', 'Failed filename visible', 'Batch settles'],
     })
+  })
+
+  test('warns on the main screen about an unseen GPX problem until it is seen or dismissed [DON-528]', async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 640 })
+    /** Ends one GPX action with a problem, as a slow import does after its panel closed. */
+    const failImport = (mission: 'open' | 'earlier') => page.evaluate(async (which) => {
+      const gpx = await import('/src/features/gpx/gpx-store.ts')
+      const request = which === 'open'
+        ? gpx.beginGpxAction(gpx.useGpxStore.getState().activeMissionId, 'GPX Mission')
+        : gpx.beginGpxAction('earlier-mission', 'First Mission')
+      gpx.recordGpxActionResult(request, { tone: 'problem', message: 'GPX import could not import 1 GPX file: ridge.gpx: No track points.' })
+    }, mission)
+    const warning = page.getByTestId('gpx-problem-indicator')
+    const closeTools = () => page.getByTestId('ws-tools-panel').getByRole('button', { name: 'Close' }).click()
+    await closeTools()
+    await expect(warning).toHaveCount(0)
+
+    await failImport('open')
+    await expect(warning).toContainText('GPX PROBLEM in this mission')
+    await warning.click()
+    await expect(page.getByTestId('gpx-import-status')).toBeInViewport()
+    await expect(warning).toHaveCount(0)
+    await closeTools()
+    await expect(warning).toHaveCount(0)
+
+    // A problem that arrives behind Settings or a dialog is not seen until the cover closes.
+    const unseen = () => page.evaluate(async () => {
+      const gpx = await import('/src/features/gpx/gpx-store.ts')
+      const state = gpx.useGpxStore.getState()
+      return state.actionResults.find((entry) => entry.missionId === state.activeMissionId)?.unseen
+    })
+    await openWorkspacePanel(page, 'tools')
+    for (const cover of ['open-settings-workspace', 'open-coordinate-converter']) {
+      await page.getByTestId(cover).click()
+      const dialog = page.locator('[role="dialog"][aria-modal="true"]')
+      await expect(dialog).toBeVisible()
+      await failImport('open')
+      await page.waitForTimeout(1200)
+      expect(await unseen()).toBe(true)
+      await page.keyboard.press('Escape')
+      await expect(dialog).toHaveCount(0)
+      await expect.poll(unseen).toBe(false)
+    }
+    await closeTools()
+    await expect(warning).toHaveCount(0)
+
+    await failImport('earlier')
+    await expect(warning).toContainText('GPX PROBLEM in mission “First Mission”')
+    await expect(warning).toBeInViewport({ ratio: 1 })
+    await captureAndRegister(page, {
+      testId: 'gpx-problem-panel-closed', testName: 'Unseen GPX problem with the panel closed', area: 'layers', severity: 'high',
+      verificationPrompt: 'On one line at the top of the map a warning says GPX PROBLEM in mission “First Mission” and to open the GPX panel. It is fully readable and covers no other warning.',
+      playwrightAssertions: ['Warning names First Mission', 'Warning is fully in view at 1180x640'],
+    })
+    await warning.click()
+    const late = page.getByTestId('gpx-late-problem')
+    await expect(late).toContainText('For mission “First Mission”: GPX import could not import 1 GPX file: ridge.gpx')
+    await expect(late).toBeInViewport({ ratio: 1 })
+    await captureAndRegister(page, {
+      testId: 'gpx-problem-panel-open', testName: 'Another mission\'s GPX problem in the panel', area: 'layers', severity: 'high',
+      verificationPrompt: 'The GPX panel shows a red line starting For mission “First Mission”, naming ridge.gpx and why, with a Dismiss button. It does not point at other details.',
+      playwrightAssertions: ['Late problem names its mission, file and reason', 'Late problem is fully in view at 1180x640'],
+    })
+    await page.getByTestId('gpx-late-problem-dismiss').click()
+    await closeTools()
+    await expect(warning).toHaveCount(0)
   })
 
   test('renders imported GPX tracks in the panel, layer catalog, review workspace, and map source', async ({
@@ -532,4 +599,47 @@ test.describe('M22 GPX import parity', () => {
     }))
     expect(layerPanelOverflow.scrollWidth).toBeLessThanOrEqual(layerPanelOverflow.clientWidth + 1)
   })
+})
+
+test('a late GPX problem moves nothing under the pointer in People or on the map [DON-528]', async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 640 })
+  await page.goto('/?missionHarness=1')
+  await startMission(page, 'GPX Mission')
+  await page.evaluate(async () => {
+    const people = [{ id: 'alpha', minutesAgo: 1 }, { id: 'bravo', minutesAgo: 20 }].map((person) => ({
+      ...person, seen: new Date(Date.now() - person.minutesAgo * 60_000).toISOString() }))
+    await window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
+      devices: people.map(({ id, seen }) => ({ device_id: id, name: id, status: 'online', last_seen: seen, unique_id: null, category: null })),
+      positions: people.map(({ id, seen }) => ({ id: `report-${id}`, device_id: id, lat: 51.99917, lon: -9.74406, altitude: null,
+        speed: null, battery: null, accuracy: null, timestamp: seen, source: null, data_origin: 'live' as const,
+        cache_age_seconds: null, device_cache_stale: false })),
+      breadcrumbs: [],
+    })
+  })
+  await openWorkspacePanel(page, 'people')
+  const controls = ['ws-all-positions', 'ws-position-alpha', 'ws-trail-alpha', 'ws-position-bravo', 'ws-trail-bravo',
+    'ws-person-bravo', 'basemap-menu-toggle', 'drawing-toolbar-expand']
+  for (const id of controls) await expect(page.getByTestId(id)).toBeVisible()
+  /** Where each control, and the map itself, is drawn. */
+  const places = async () => [...await Promise.all(controls.map((id) => page.getByTestId(id).boundingBox())),
+    await page.locator('canvas').first().boundingBox()]
+  const before = await places()
+
+  await page.evaluate(async () => {
+    const gpx = await import('/src/features/gpx/gpx-store.ts')
+    gpx.recordGpxActionResult(gpx.beginGpxAction('earlier-mission', 'First Mission '.repeat(12).trim()), { tone: 'problem', message: 'GPX import failed.' })
+  })
+  const warning = page.getByTestId('gpx-problem-indicator')
+  await expect(warning).toBeInViewport({ ratio: 1 })
+  expect(await places()).toEqual(before)
+  // A long mission name is cut short, so the warning stays on one line and its last words stay readable.
+  expect((await warning.boundingBox())!.height).toBeLessThan(24)
+  await expect(warning.getByText('Open the GPX panel for details.')).toBeInViewport({ ratio: 1 })
+  await captureAndRegister(page, {
+    testId: 'gpx-problem-over-map', testName: 'Late GPX problem with People open', area: 'layers', severity: 'high',
+    verificationPrompt: 'One amber line at the top of the map says GPX PROBLEM in mission “First Mission…, cut short, then Open the GPX panel for details. Maps, Map Tools, the zoom buttons and the People panel are not covered.',
+    playwrightAssertions: ['People and map controls did not move', 'Warning is one line and fully in view at 1180x640'],
+  })
+  await warning.click()
+  await expect(page.getByTestId('gpx-late-problem')).toBeInViewport()
 })

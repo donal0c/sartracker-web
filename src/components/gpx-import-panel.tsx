@@ -1,13 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { createDesktopGpxImportSource } from '../infrastructure/gpx-import-source/desktop-gpx-import-source'
 import { getGpxImportColor } from '../features/gpx/gpx-style'
 import { hasGpxPositionGap } from '../features/gpx/read-gpx-map-projection'
 import {
+  acknowledgeGpxProblem,
   beginGpxAction,
   clearGpxActionResult,
   clearRefusedGpxChange,
-  dismissLateGpxProblem,
   dismissRefusedGpxChanges,
   recordGpxActionResult,
   recordRefusedGpxChange,
@@ -15,8 +15,9 @@ import {
   useGpxStore,
   type GpxActionOutcome,
   type GpxActionRequest,
+  type GpxActionResult,
 } from '../features/gpx/gpx-store'
-import type { GpxImportOperationResult } from '../features/gpx/start-gpx-runtime'
+import type { GpxImportOperationFailure, GpxImportOperationResult } from '../features/gpx/start-gpx-runtime'
 import type { GpxTrackImport } from '../infrastructure/mission-store/tauri-mission-store'
 import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../lib/desktop-runtime'
@@ -63,10 +64,11 @@ export function GpxImportPanel() {
   )
   const visibilitySaving = useLayerVisibilitySaveStore((state) => state.pending > 0)
   const visibilityError = useLayerVisibilitySaveStore((state) => state.error?.missionId === openMissionId ? state.error.message : null)
-  // A result is shown in its own mission; a late problem is also shown elsewhere, apart and named [DON-473].
+  // A result is shown in its own mission; an unseen problem is also shown elsewhere, apart and named [DON-473].
   const actionResults = useGpxStore((state) => state.actionResults)
   const status = actionResults.find((entry) => entry.missionId === activeMissionId)
-  const lateProblems = actionResults.filter((entry) => entry.late && entry.missionId !== activeMissionId)
+  const lateProblems = actionResults.filter((entry) => entry.unseen && entry.missionId !== activeMissionId)
+  const statusRef = useSeenGpxProblem(status)
   const [assignmentActor, setAssignmentActor] = useState('')
   const actorTooLong = describeSavedTextOverLimit('Coordinator name', assignmentActor, SAVED_NAME_LIMIT)
 
@@ -144,6 +146,30 @@ export function GpxImportPanel() {
           GPX import controls are available in the desktop app.
         </p>
       ) : null}
+      {/* Above the open mission's retained issues, so another mission's problem is not read with them [DON-528]. */}
+      {lateProblems.map((late) => (
+        <div className="mt-3 text-sm font-semibold text-rose-300" data-testid="gpx-late-problem" key={late.missionId ?? ''} role="alert">
+          <p>{late.missionName === null ? 'For another mission' : `For mission “${late.missionName}”`}: {late.message}</p>
+          <button
+            className="mt-2 rounded-lg border border-stone-500 bg-stone-800 px-2 py-1 text-[11px] font-semibold text-stone-100"
+            data-testid="gpx-late-problem-dismiss"
+            onClick={() => acknowledgeGpxProblem(late.missionId)}
+            type="button"
+          >
+            Dismiss
+          </button>
+        </div>
+      ))}
+      {status !== undefined ? (
+        <p
+          className={`mt-3 text-sm ${status.tone === 'problem' ? 'font-semibold text-rose-300' : 'text-emerald-300'}`}
+          data-testid="gpx-import-status"
+          ref={statusRef}
+          role={status.tone === 'problem' ? 'alert' : 'status'}
+        >
+          {status.message}
+        </p>
+      ) : null}
       {watchNotice !== null ? (
         <p
           className={`mt-3 text-sm ${watchNotice.tone === 'problem' ? 'font-semibold text-rose-300' : 'text-emerald-300'}`}
@@ -213,28 +239,6 @@ export function GpxImportPanel() {
             Dismiss
           </button>
         </div>
-      ) : null}
-      {lateProblems.map((late) => (
-        <div className="mt-3 text-sm font-semibold text-rose-300" data-testid="gpx-late-problem" key={late.missionId ?? ''} role="alert">
-          <p>{late.missionName === null ? 'For another mission' : `For mission “${late.missionName}”`}: {late.message}</p>
-          <button
-            className="mt-2 rounded-lg border border-stone-500 bg-stone-800 px-2 py-1 text-[11px] font-semibold text-stone-100"
-            data-testid="gpx-late-problem-dismiss"
-            onClick={() => dismissLateGpxProblem(late.missionId)}
-            type="button"
-          >
-            Dismiss
-          </button>
-        </div>
-      ))}
-      {status !== undefined ? (
-        <p
-          className={`mt-3 text-sm ${status.tone === 'problem' ? 'font-semibold text-rose-300' : 'text-emerald-300'}`}
-          data-testid="gpx-import-status"
-          role={status.tone === 'problem' ? 'alert' : 'status'}
-        >
-          {status.message}
-        </p>
       ) : null}
       {controller?.retiredTracks && openMissionId !== null && activeMissionId === openMissionId && (
         <RetiredGpxTracks key={openMissionId} missionId={openMissionId} tracks={controller.retiredTracks}
@@ -517,6 +521,34 @@ export function GpxImportPanel() {
   }
 }
 
+/** How often an unseen problem is checked for being on screen. */
+const SEEN_CHECK_MS = 500
+
+/**
+ * Marks a problem as seen once the middle of its message is what the screen
+ * shows there, in its own mission. Asked of the screen, not worked out from
+ * positions, so a message scrolled away or covered by Settings or a dialog
+ * does not count, and one taller than the panel does once scrolled through.
+ * Nothing announces a cover closing, so it is checked while unseen [DON-528].
+ */
+function useSeenGpxProblem(status: GpxActionResult | undefined): React.RefObject<HTMLParagraphElement | null> {
+  const lineRef = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (status === undefined || !status.unseen) return undefined
+    const check = () => {
+      const line = lineRef.current
+      if (line === null || document.hidden) return
+      const box = line.getBoundingClientRect()
+      const shown = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      if (shown !== null && line.contains(shown)) acknowledgeGpxProblem(status.missionId)
+    }
+    check()
+    const timer = window.setInterval(check, SEEN_CHECK_MS)
+    return () => window.clearInterval(timer)
+  }, [status])
+  return lineRef
+}
+
 function done(message: string): GpxActionOutcome {
   return { tone: 'done', message }
 }
@@ -542,7 +574,7 @@ function describeImportOutcome(result: GpxImportOperationResult, context: string
       const imported = `${result.imports.length} GPX file${result.imports.length === 1 ? '' : 's'}`
       const failureSuffix = result.failures === undefined || result.failures.length === 0
         ? ''
-        : ` ${result.failures.length} file${result.failures.length === 1 ? '' : 's'} failed; review the failure details above.`
+        : ` ${result.failures.length} file${result.failures.length === 1 ? '' : 's'} failed: ${nameFailures(result.failures)}`
       if (context === 'GPX import') return `Imported ${imported}.${failureSuffix}`
       if (context === 'Rescan') return `Rescan imported ${imported}.${failureSuffix}`
       if (context.startsWith('Watching ')) return `${context}. Imported ${imported}.${failureSuffix}`
@@ -555,12 +587,19 @@ function describeImportOutcome(result: GpxImportOperationResult, context: string
     case 'stale':
       return `${context} was not applied because the active mission changed. Select the files or folder again.`
     case 'failed': {
-      const failed = result.failures?.length ?? 0
-      return failed === 0
-        ? `${context} could not import the selected GPX files. Review the failure details above.`
-        : `${context} could not import ${failed} GPX file${failed === 1 ? '' : 's'}. Review the failure details above.`
+      const failures = result.failures ?? []
+      return failures.length === 0
+        ? `${context} could not import the selected GPX files.`
+        : `${context} could not import ${failures.length} GPX file${failures.length === 1 ? '' : 's'}: ${nameFailures(failures)}`
     }
   }
+}
+
+/** Names the first failed files and why, so the message is complete in whichever mission it is read [DON-528]. */
+function nameFailures(failures: readonly GpxImportOperationFailure[]): string {
+  const named = failures.slice(0, 3).map((failure) => `${failure.fileName}: ${failure.reason.replace(/\.+$/u, '')}`)
+  const more = failures.length - named.length
+  return `${[...named, ...(more > 0 ? [`and ${more} more`] : [])].join('; ')}.`
 }
 
 /** Converts an import failure into safe text for the status line. */

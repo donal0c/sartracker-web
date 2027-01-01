@@ -11,6 +11,7 @@ import { CoverageAttentionIndicator } from '../coverage-attention-indicator'
 // 300 ms after Tools opened and pushed the helicopter controls down 476 px,
 // under the pointer (DON-355; same reasoning as the modal screens, DON-229).
 import { GpxImportPanel } from '../gpx-import-panel'
+import { GpxProblemIndicator } from '../gpx-problem-indicator'
 import { HelicopterPanel } from '../helicopter-panel'
 import { LayerFilterPanel } from '../layer-filter-panel'
 import { MissionControlPanel } from '../mission-control-panel'
@@ -234,6 +235,9 @@ export function useWorkspacePanels(input: {
   const overMap = <>
     {running && visible !== 'people' ? <ExceptionsOnMap onShowAll={() => showBase('people')} people={people} /> : null}
     <PersonCard people={running ? people : []} />
+    {/* The GPX panel shows these itself; anywhere else a failed import would go unseen. Over the map, not in
+        the top bar's flow, because it arrives at any time and must not move the side panel [DON-528]. */}
+    {visible === 'tools' ? null : <GpxProblemIndicator onOpenGpx={() => setTemporary('tools')} />}
   </>
 
   // Drawn across the top of the map, never above the side panel, so nothing moves under the pointer.
