@@ -238,6 +238,8 @@ export type MissionReviewController = {
   readonly loadNextReplayOutingFilters: () => Promise<void>
   readonly returnToFirstReplayOutingFilters: () => Promise<void>
   readonly recordSearchAssignment: (input: {
+    /** Reused only to retry an entry whose save was never confirmed. */
+    readonly id: string
     readonly searchAreaId: string
     readonly outingId: string
     readonly teamId: string
@@ -246,6 +248,8 @@ export type MissionReviewController = {
     readonly coordinatorName: string
   }) => Promise<void>
   readonly recordSearchPass: (input: {
+    /** Reused only to retry an entry whose save was never confirmed. */
+    readonly id: string
     readonly searchAreaId: string
     readonly assignmentId: string
     readonly startedAt: string
@@ -430,6 +434,7 @@ export async function startMissionReviewRuntime(
         throw new Error('Search assignment recording is unavailable in this runtime.')
       }
       await dependencies.missionStore.upsertSearchAssignment({
+        id: input.id,
         mission_id: missionId,
         search_area_id: input.searchAreaId,
         outing_id: input.outingId,
@@ -449,6 +454,7 @@ export async function startMissionReviewRuntime(
         throw new Error('Search pass recording is unavailable in this runtime.')
       }
       await dependencies.missionStore.upsertSearchPass({
+        id: input.id,
         mission_id: missionId,
         search_area_id: input.searchAreaId,
         assignment_id: input.assignmentId,

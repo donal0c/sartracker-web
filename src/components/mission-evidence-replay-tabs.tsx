@@ -2,6 +2,7 @@ import { memo, useState } from 'react'
 import { ReplayMapView } from '../features/mission-review/replay-map-view'
 
 import { useReviewFailureStore } from '../features/mission-review/review-failure-store'
+import { useSearchRecordSaveStore } from '../features/mission-review/search-record-save-store'
 import type {
   MissionReplayRuntimeState,
   MissionReviewController,
@@ -218,6 +219,8 @@ export function SearchOperationsTab(props: {
   const [passEndedLocal, setPassEndedLocal] = useState('')
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const saving = useSearchRecordSaveStore((state) => state.saving[props.mission.id] ?? null)
+  const entryDisabled = props.readOnly || props.reviewBusy || props.writeBlocked || saving !== null
   const [areaSearch, setAreaSearch] = useAuthoritativeDraft(
     props.operations.pages.areas.search,
     searchPageDraftKey(props.operations.pages.areas),
@@ -241,6 +244,12 @@ export function SearchOperationsTab(props: {
   const assignment = eligibleAssignments.find((entry) => entry.id === selectedAssignmentId) ?? null
 
   const { reportFailure, clearFailure } = useReviewFailureStore.getState()
+  const { beginSave, endSave } = useSearchRecordSaveStore.getState()
+
+  /** The id of an identical entry whose failure is still outstanding, or a new one for a separate record. */
+  const recordIdFor = (failureKey: string): string =>
+    useReviewFailureStore.getState().failures.find((failure) => failure.key === failureKey)?.recordId
+      ?? crypto.randomUUID()
 
   const recordAssignment = async () => {
     if (props.readOnly || area === null || outing === null || props.controller === null) return
@@ -254,8 +263,13 @@ export function SearchOperationsTab(props: {
       coordinatorName,
     }
     const failureKey = JSON.stringify(['assignment', props.mission.id, input])
+    // A second click can arrive before the form is redrawn as disabled, so it is refused here too.
+    if (!beginSave(props.mission.id, 'assignment')) return
+    setMessage(null)
+    let recordId: string | undefined
     try {
-      await props.controller.recordSearchAssignment(input)
+      recordId = recordIdFor(failureKey)
+      await props.controller.recordSearchAssignment({ ...input, id: recordId })
       clearFailure(failureKey)
       setMessage('Assignment recorded as a revision-safe operational record.')
     } catch (nextError) {
@@ -263,6 +277,7 @@ export function SearchOperationsTab(props: {
       setError(reason)
       reportFailure({
         key: failureKey,
+        recordId,
         kind: 'assignment',
         missionName: props.mission.name,
         reason,
@@ -275,6 +290,8 @@ export function SearchOperationsTab(props: {
           ...detailLine('Notes', assignmentNotes),
         ],
       })
+    } finally {
+      endSave(props.mission.id)
     }
   }
   const recordPass = async () => {
@@ -302,8 +319,12 @@ export function SearchOperationsTab(props: {
       trackEvidenceIds: parseIdList(trackEvidenceIds),
     }
     const failureKey = JSON.stringify(['pass', props.mission.id, input])
+    if (!beginSave(props.mission.id, 'pass')) return
+    setMessage(null)
+    let recordId: string | undefined
     try {
-      await props.controller.recordSearchPass(input)
+      recordId = recordIdFor(failureKey)
+      await props.controller.recordSearchPass({ ...input, id: recordId })
       clearFailure(failureKey)
       setMessage(`Coordinator-declared ${outcome} pass recorded. Geometry did not set the outcome.`)
     } catch (nextError) {
@@ -311,6 +332,7 @@ export function SearchOperationsTab(props: {
       setError(reason)
       reportFailure({
         key: failureKey,
+        recordId,
         kind: 'pass',
         missionName: props.mission.name,
         reason,
@@ -328,6 +350,8 @@ export function SearchOperationsTab(props: {
           ...detailLine('Notes', passNotes),
         ],
       })
+    } finally {
+      endSave(props.mission.id)
     }
   }
 
@@ -345,9 +369,9 @@ export function SearchOperationsTab(props: {
     {!props.hideMutationControls && props.operations.areas.length > 0 ? <section className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5" data-testid="search-operation-entry">
       <p className="mb-3 text-xs font-medium text-amber-200">Pass outcomes are coordinator-declared. Coverage remains advisory only and never declares an area searched.</p>
       <fieldset
-        aria-disabled={props.readOnly || props.reviewBusy || props.writeBlocked}
-        className={props.readOnly || props.reviewBusy || props.writeBlocked ? 'opacity-50' : undefined}
-        disabled={props.readOnly || props.reviewBusy || props.writeBlocked}
+        aria-disabled={entryDisabled}
+        className={entryDisabled ? 'opacity-50' : undefined}
+        disabled={entryDisabled}
       >
       <div className="grid gap-3 md:grid-cols-2">
         <label className="text-xs text-stone-300">Search area<select className="mt-1 w-full bg-stone-950 p-2" data-testid="search-operation-area" onChange={(event) => { setSelectedAreaId(event.target.value); setSelectedAssignmentId('') }} value={area?.id ?? ''}><option value="">Select search area</option>{props.operations.areas.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
@@ -370,6 +394,7 @@ export function SearchOperationsTab(props: {
       </div>
       <button className="mt-3 rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-[#0c0a09] disabled:opacity-40" data-testid="search-pass-record" disabled={props.readOnly || assignment === null || coordinatorName.trim() === '' || passStartedLocal.trim() === '' || passEndedLocal.trim() === ''} onClick={() => void recordPass()} type="button">Record coordinator-declared completed pass</button>
       </fieldset>
+      {saving !== null ? <p className="mt-3 text-sm text-stone-200" data-testid="search-operation-saving" role="status">Saving the {saving}… Wait for this to finish before recording another.</p> : null}
       {message !== null ? <p className="mt-3 text-sm text-emerald-200" data-testid="search-operation-feedback">{message}</p> : null}
       {error !== null ? <p className="mt-3 text-sm text-rose-200" data-testid="search-operation-error" role="alert">{error}</p> : null}
     </section> : null}

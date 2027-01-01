@@ -315,11 +315,13 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       { missionId: 'mission-1', limit: 25 },
     )
     await missionStore.upsertSearchPass({
-      mission_id: 'mission-1', search_area_id: 'area-1', assignment_id: 'assignment-1',
+      id: 'pass-1', mission_id: 'mission-1', search_area_id: 'area-1', assignment_id: 'assignment-1',
       started_at: '2026-08-28T10:00:00.000Z', ended_at: '2026-08-28T10:30:00.000Z',
       outcome: 'partial', coordinator_name: 'Coordinator', rendererControlledBlob: oversizedUnknown,
     })
     expect(invoke.mock.calls.at(-1)?.[1]).not.toHaveProperty('rendererControlledBlob')
+    // Without its id, a retry of an unconfirmed save would be stored as a second record.
+    expect(invoke.mock.calls.at(-1)?.[1]).toHaveProperty('id', 'pass-1')
     await missionStore.listSearchOperationPage({
       missionId: 'mission-1', kind: 'passes', search: 'Team', limit: 25,
       rendererControlledBlob: oversizedUnknown,
@@ -366,7 +368,7 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
         geometry_json: '{"type":"Polygon","coordinates":[]}', updated_by: 'Coordinator',
       }],
       [missionStore.upsertSearchAssignment, {
-        mission_id: 'mission-1', search_area_id: 'area-1', outing_id: 'outing-1',
+        id: 'assignment-1', mission_id: 'mission-1', search_area_id: 'area-1', outing_id: 'outing-1',
         team_id: 'Team Alpha', participant_ids: ['participant-1'], updated_by: 'Coordinator',
       }],
     ]
