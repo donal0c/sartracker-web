@@ -152,7 +152,12 @@ export async function loadReplayMap(input: {
     if (!isCurrent()) return
     const evidenceChanged = changedBeforeDrawing || changedWhileDrawing
     const hasLimitations = limitations.length > 0 || data.limitations.length > 0
-    const message = hasLimitations ? 'Map loaded with evidence limitations; see the warnings below.' : 'Selected-time dated evidence loaded. Undated GPX is excluded from this timeline.'
+    // The full limitation list is below the filters, out of view while inspecting the map.
+    const positionWarnings = limitations.filter(entry => entry.code.startsWith('gpx_position_'))
+    const showOtherWarnings = limitations.length > positionWarnings.length || data.limitations.length > 0
+    const message = hasLimitations
+      ? [...positionWarnings.map(entry => entry.message), ...(showOtherWarnings ? ['Map loaded with evidence limitations; see the warnings below.'] : [])].join(' ')
+      : 'Selected-time dated evidence loaded. Undated GPX is excluded from this timeline.'
     input.publish({ status: hasLimitations || evidenceChanged ? 'partial' : 'ready', data, loaded: total, total,
       message: evidenceChanged ? `${message} ${EVIDENCE_CHANGED_MESSAGE}` : message })
   } catch (error) {
