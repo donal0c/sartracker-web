@@ -459,6 +459,7 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     directories.push(profile, root)
     let revision = 0
     const { bridge } = startAppRun(profile, root, [], {
+      gpxMoves: { unfinished: () => null, manualRecovery: () => null },
       readGpxSourceRows: () => [{ id: 'legacy', source_path: path.join(root, 'old.gpx'), display_name: 'Old',
         content_sha256: null, alias: null, retired_at: null, revision_sequence: ++revision,
         outing_id: revision === 1 ? null : 'Monday' }],
