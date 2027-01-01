@@ -559,7 +559,7 @@
             positions; that is normal and shows no warning. <strong>History incomplete</strong> appears in
             the top bar when the line has stopped catching up, or has been held up for 3 minutes (for
             example participant history that never finishes downloading). The Tracking panel then says
-            what is held up and what to do: <strong>Fetch participant history</strong> for a download,
+            what is held up and what to do: <strong>Fetch participant history</strong> for a download (it also says why the last try failed),
             <strong>Retry</strong> for a line that has not finished rebuilding.
             <strong>History not loaded</strong> appears when loading failed, and stays, with its reason,
             until a later load has drawn and checked the saved line, even while it retries.
@@ -728,7 +728,11 @@
             completes.</strong> If it stays loading, click the tracking status in the top bar, or press
             <strong>Try again</strong> on the refused Finish message (see <a href="#mission-finish">Finish</a>). If it
             fails, the Mission panel says so in words, for example <em>Earlier positions for Hill Team
-            could not be loaded</em>.
+            could not be loaded</em>. While it keeps trying, the same line adds <em>Last try failed</em> and the
+            reason, for example <em>the tracking server took too long to answer</em>.
+            <strong>Earlier positions: the tracking server had none</strong> means the download finished but no
+            position came back. If the server sent positions for some of the time but nothing for the rest (the
+            app asks for up to two hours at once), it adds <em>for at least part of the time</em>. It does not mean the person was not there; check with the team.
             Unusable rows in the server's history (marked invalid, at 0,0, or with no time) do not hold this up.
             The app leaves them out of the trail, keeps them as evidence and saves the good fixes. The Tracking
             panel then shows <strong>EARLIER POSITIONS LEFT OUT</strong> with the device's name and times, and
@@ -823,7 +827,7 @@
             and says why. If the app cannot read the participant list, the message says <em>some
             people</em> rather than guess a number.
             <strong>Try again</strong> never finishes the mission. Press <strong>Confirm Finish</strong>
-            again when the message changes to <em>Earlier tracks have now loaded</em> or <em>Earlier
+            again when the message changes to <em>Earlier tracks have finished loading</em> or <em>Earlier
             tracks may have finished loading</em>, or says they have finished loading but some positions
             were left out; if Finish is still refused, press
             <strong>Try again</strong> once more. Finish stays refused until every earlier track is saved. After a restart,
@@ -891,6 +895,7 @@
           <h3>What the tracking status and alarm are telling you</h3>
           <p>
             The tracking status in the top bar is one line that says whether the map can be trusted.
+            A longer message runs onto a second line; if it still ends in <strong>…</strong>, the rest is in the Tracking panel.
             Click it for the Tracking panel, which says <strong>what has happened</strong>,
             <strong>what the map is showing</strong> and <strong>what to do</strong>. When tracking is lost
             or the mission is paused, a red alarm strip also runs across the top of the map.
@@ -939,7 +944,7 @@
               <tr><td><strong>MISSION BREADCRUMB STORAGE FAILED</strong></td><td>Positions may still be live, but saved history might not survive a restart. Export a support bundle before restarting if it is safe to.</td></tr>
               <tr><td><strong>TRACKING FALLBACK CACHE UPDATE FAILED</strong></td><td>The saved mission is still correct, but the last-known view after a restart may be out of date.</td></tr>
               <tr><td><strong>BREADCRUMB EVIDENCE WARNING</strong></td><td>Some rows in a history reply were rejected. Valid fixes carry on; the rejected rows are kept out of the trail. A rejected row that names a different tracker is recorded against the tracker the app asked about, and does not break the other tracker's trail.</td></tr>
-              <tr><td><strong>EARLIER POSITIONS LEFT OUT</strong></td><td>The server's earlier history for the named device had rows the app could not use, so they are missing from the trail for the times shown. <strong>No usable position</strong> means that for some or all of that time the server sent nothing the app could use. Do not read that stretch as "nobody was there"; check with the team. The rows are kept as evidence. The warning stays until the mission is finished, and comes back when you resume the mission after a restart, even if tracking is not connected.</td></tr>
+              <tr><td><strong>EARLIER POSITIONS LEFT OUT</strong></td><td>The earlier history downloaded for the named device had rows the app could not use, or positions its database refused, so they are missing from the trail for the times shown. <strong>No usable position</strong> means that for some or all of that time the server sent nothing the app could use. Do not read that stretch as "nobody was there"; check with the team. The rows are kept as evidence. The warning stays until the mission is finished, and comes back when you resume the mission after a restart, even if tracking is not connected.</td></tr>
               <tr><td><strong>PARTICIPANT HISTORY REFUSED</strong></td><td>The app asked for the earlier history of the device shown (by its Traccar number) and the server sent positions for a different device. They are kept off the trail, the history is still missing and Finish stays blocked. The app keeps trying. If it does not clear, tell your technical lead.</td></tr>
               <tr><td><strong>EARLIER POSITIONS CHECK FAILED</strong></td><td>The app could not read whether earlier positions were left out of this mission. Do not assume the trails are complete. It keeps trying; restart the app if this does not clear.</td></tr>
               <tr><td><strong>POSITION SOURCE CONFLICT</strong></td><td>The server sent different fixes with the same position ID. The saved trail keeps the first accepted fix. SAR Tracker records the conflicting fix separately in the mission record. The device marker may still show the conflicting fix. Check positions with the team. This warning can appear after a restart, before the next update.</td></tr>
@@ -983,7 +988,7 @@
             <li>The <strong>selected device</strong> panel shows status, <strong>Last seen</strong>, <strong>Position time</strong>, source, GPS accuracy, battery, speed and <strong>Position</strong>. Times are local, with the time zone and UTC offset. <strong>Position</strong> gives the Irish Grid reference first, in large type (for example <em>V 80269 84392</em>), with latitude, longitude underneath. A device outside Ireland shows <em>Outside Ireland</em> instead of a grid reference, as the coordinate bar does; a device without a position shows <em>No position</em>, and a position that cannot be read shows <em>Position unreadable</em>. Very rarely, at the outer edge of the area the app treats as Ireland, the card shows <em>Irish Grid unavailable</em> with latitude, longitude underneath, rather than a grid reference that Convert would not accept. This is display only: the stored position is not changed.</li>
             <li><strong>Reconnect</strong> reloads settings and reconnects to the tracking server. Until a device sends a fresh fix it shows <strong>Unknown</strong> / <em>Last known</em>, not Online.</li>
             <li>A position that is not current (older than 5 minutes, with a fix time ahead of this laptop's clock, or from an expired cache) always shows <strong>Stale</strong> in red in the <strong>Source</strong> column, also when its time is not verified or tracking is offline (for example <em>Stale · Position time not confirmed</em> or <em>Stale · Last known</em>). Its status is then not shown in green, because the device is not reporting a current position.</li>
-            <li>The line under <strong>Tracking health</strong> is green (<em>Tracking feed healthy.</em>) only when tracking is online, nothing is wrong, and every position is current. When positions are not current it reads amber, for example <em>Feed connected · 2 positions not current</em>; when tracking is also offline or not connected it says so first, for example <em>Tracking offline · 2 positions not current</em>.</li>
+            <li>The line under <strong>Tracking health</strong> is green (<em>Tracking feed healthy.</em>) only when tracking is online, the top bar shows no warning, and every position is current. When the top bar shows a red alarm, such as the laptop clock or mission record alarm, this line shows the same alarm in red. When positions are not current it reads amber, for example <em>Feed connected · 2 positions not current</em>; when tracking is also offline or not connected it says so first, for example <em>Tracking offline · 2 positions not current</em>.</li>
           </ul>
           <figure class="screenshot">
             <img src="assets/device-zoom.jpg" alt="Map centred on Alpha Team with the device list docked at the right" />
@@ -1054,7 +1059,9 @@
             <tbody>
               <tr><td><strong>All mission history shown</strong></td><td>Complete for every selected participant and outing.</td></tr>
               <tr><td><strong>All selected history shown</strong></td><td>Complete for what is ticked, but you have left some people or outings out (see Layers below).</td></tr>
-              <tr><td><strong>Mission history has finished loading, but some positions were left out</strong></td><td>The server sent rows the app could not use. See <strong>EARLIER POSITIONS LEFT OUT</strong> in the Tracking panel for who and when. It also says so when the app has not checked, or could not check.</td></tr>
+              <tr><td><strong>Mission history has finished loading, but some positions were left out</strong></td><td>The server sent rows the app could not use, or the database refused some. See <strong>EARLIER POSITIONS LEFT OUT</strong> in the Tracking panel for who and when. It also says so when the app has not checked, or could not check.</td></tr>
+              <tr><td><strong>Mission history has finished loading; the tracking server had none for 1 device</strong></td><td>Nothing is left to fetch, but the server sent no earlier positions for that many devices. The Participants list says who. It does not mean they were not there; check with the team. If it says <em>the app has not yet confirmed that the tracking server had positions for everyone</em>, the app could not yet read its participant list, or that list is behind. Check the Participants list for an error, and do not treat the history as complete until this clears.</td></tr>
+              <tr><td><strong>The last part before Finish was not read from the tracking server</strong></td><td>Everything the app had asked for was read, but nothing between then and Finish was. Positions from that time may be missing from the trail. It can be a few seconds, or longer if tracking stopped before Finish. Check with the team where people were at the end.</td></tr>
               <tr><td><strong>Participant history is still being added</strong></td><td>Wait. Live positions are unaffected. Finish stays refused until it completes.</td></tr>
               <tr><td><strong>Updating — the newest positions are being added to the history line</strong></td><td>Normal while people are moving. The earlier line is drawn; the count shows how many fixes are drawn so far. Nothing to do.</td></tr>
               <tr><td><strong>History incomplete — showing loaded coverage</strong></td><td>The line is missing fixes and is not catching up on its own (stopped, failed, no update for over 2 minutes, or held up for 3 minutes). What is drawn is real but not the whole record. Press <strong>Retry</strong>. Do not treat it as the full history. If it says it is retrying automatically, it will keep trying.</td></tr>

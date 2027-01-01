@@ -44,6 +44,7 @@ type ParticipantBackfillPassDependencies = {
     readonly reconciled_until: string
     readonly completed: boolean
     readonly left_out?: ParticipantHistoryLeftOutRows
+    readonly received_none?: boolean
   }) => Promise<unknown>
   readonly signal?: AbortSignal
   /** A narrower window after an oversized or slow reply; defaults to two hours. */
@@ -53,7 +54,8 @@ type ParticipantBackfillPassDependencies = {
 /**
  * Runs at most one resumable participant-history chunk, two hours unless narrowed.
  *
- * @returns the unusable rows the settled window left out, or null when none were
+ * @returns the rows the settled window left out, whether the server sent them
+ * unusable or the database refused them, or null when none were
  * @throws ParticipantHistoryWrongDeviceError when the reply also covers another device
  */
 export async function runParticipantBackfillPass(
@@ -133,13 +135,15 @@ export async function runParticipantBackfillPass(
   // pieces instead. Inserts are idempotent and the checkpoint moves only after
   // every piece is stored, so a failed piece retries the whole chunk [DON-313].
   let start = 0
+  let refusedCount = 0
   do {
-    await dependencies.persistChunk({
+    const acknowledgement = await dependencies.persistChunk({
       mission_id: checkpoint.mission_id,
       positions: positions.slice(start, start + HISTORY_PIECE_ROW_BUDGET),
       checkpoints: [],
     })
     throwIfAborted(dependencies.signal)
+    refusedCount += readRefusedPositionCount(acknowledgement)
     start += HISTORY_PIECE_ROW_BUDGET
   } while (start < positions.length)
   // An unusable row for this device can be left out and reported. A row for a
@@ -152,26 +156,40 @@ export async function runParticipantBackfillPass(
   }
   // The cursor never comes back to this window, so what it left out is saved
   // with it. Otherwise a restart would forget why the trail has a gap.
-  const leftOut = describeLeftOutRows(rejected, positions.length, from, to)
+  const leftOut = describeLeftOutRows(rejected, positions.length, refusedCount, from, to)
   await dependencies.updateCheckpoint({
     ...checkpointUpdate(checkpoint, to, to.getTime() === windowTo.getTime()),
     ...(leftOut === null ? {} : { left_out: leftOut }),
+    // Said from the answer itself: positions already saved do not mean the server sent any [DON-472].
+    ...(positions.length + report.rejected.length === 0 ? { received_none: true } : {}),
   })
   return leftOut
 }
 
 /**
- * Counts distinct unusable rows. Reads include both edges, so a row exactly on
+ * How many positions the database refused in one saved piece, as unusable or as
+ * a reused id with other contents; the good ones are still saved [DON-472].
+ */
+function readRefusedPositionCount(acknowledgement: unknown): number {
+  if (typeof acknowledgement !== 'object' || acknowledgement === null) return 0
+  const { rejectedPositionCount, sourceIdentityConflictCount } = acknowledgement as Readonly<Record<string, unknown>>
+  return [rejectedPositionCount, sourceIdentityConflictCount].reduce<number>((total, count) =>
+    typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? total + count : total, 0)
+}
+
+/**
+ * Counts distinct unusable rows, and positions the database refused. Reads include both edges, so a row exactly on
  * a shared edge can arrive with either window or both. Its key goes with the
  * count, and the store, which knows what was counted before, settles which.
  */
 function describeLeftOutRows(
   rejected: readonly CurrentPositionRejection[],
-  usableCount: number,
+  acceptedCount: number,
+  refusedCount: number,
   from: Date,
   to: Date,
 ): ParticipantHistoryLeftOutRows | null {
-  if (rejected.length === 0) return null
+  if (rejected.length === 0 && refusedCount === 0) return null
   const keysAt = (edge: Date): readonly string[] => [...new Set(rejected.flatMap((row) => {
     const fixTime = row.canonicalEvidence?.fix_time
     return row.anomalyKey !== undefined && typeof fixTime === 'string' && Date.parse(fixTime) === edge.getTime()
@@ -179,8 +197,8 @@ function describeLeftOutRows(
       : []
   }))].slice(0, MAX_EDGE_KEYS)
   return {
-    rejected_count: new Set(rejected.map((row) => row.anomalyKey ?? row.rowIndex)).size,
-    usable_count: usableCount,
+    rejected_count: new Set(rejected.map((row) => row.anomalyKey ?? row.rowIndex)).size + refusedCount,
+    usable_count: Math.max(0, acceptedCount - refusedCount),
     opening_edge_keys: keysAt(from),
     closing_edge_keys: keysAt(to),
   }

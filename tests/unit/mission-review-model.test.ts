@@ -278,6 +278,7 @@ describe('mission review model', () => {
       events: [
         createEvent('participant_history_rows_left_out', { ...period, rejected_count: 3, usable_count: 0 }),
         createEvent('participant_history_rows_left_out', { ...period, rejected_count: 1, usable_count: 4 }),
+        createEvent('participant_history_none_received', period),
       ],
       markers: [],
       devices: [],
@@ -291,6 +292,7 @@ describe('mission review model', () => {
     expect(snapshot.eventRows.map((row) => row.description)).toEqual([
       `3 unusable rows ${between} The server sent no usable position for that period.`,
       `1 unusable row ${between}`,
+      'The tracking server had no positions for device 20 from 2026-08-20T09:00:00.000Z to 2026-08-20T11:00:00.000Z.',
     ])
   })
 

@@ -53,7 +53,7 @@ export function buildParticipantHistoryExclusionWarning(
   if (devices.length > MAX_NAMED_DEVICES) named.push(`and ${devices.length - MAX_NAMED_DEVICES} more`)
   return {
     code: 'history_rows_rejected',
-    text: `EARLIER POSITIONS LEFT OUT — the tracking server sent unusable rows in participant history. ${named.join('; ')}. `
+    text: `EARLIER POSITIONS LEFT OUT — some rows in participant history could not be used. ${named.join('; ')}. `
       + 'They are kept as evidence but are missing from the trail; check with the team before relying on that stretch.',
   }
 }
@@ -89,15 +89,20 @@ export function checkHistoryLeftOut(
   return deviceCount === 0 ? { kind: 'none_left_out' } : { kind: 'left_out', deviceCount }
 }
 
+/** The devices whose earlier history one participant needed, or null when they are not known. */
+export function listParticipantHistoryDevices(
+  participant: Pick<MissionParticipant, 'kind' | 'traccar_device_id' | 'backfill_member_device_ids'>,
+): readonly string[] | null {
+  if (participant.kind === 'group') return participant.backfill_member_device_ids ?? null
+  return participant.traccar_device_id === null ? null : [participant.traccar_device_id]
+}
+
 /** Checks one participant row: its own device, or every member whose history the group needed. */
 export function checkParticipantHistoryLeftOut(
   exclusions: ParticipantHistoryExclusions | null,
   participant: Pick<MissionParticipant, 'mission_id' | 'kind' | 'traccar_device_id' | 'backfill_member_device_ids'>,
 ): HistoryLeftOutCheck {
-  const deviceIds = participant.kind === 'group'
-    ? participant.backfill_member_device_ids ?? null
-    : participant.traccar_device_id === null ? null : [participant.traccar_device_id]
-  return checkHistoryLeftOut(exclusions, participant.mission_id, deviceIds)
+  return checkHistoryLeftOut(exclusions, participant.mission_id, listParticipantHistoryDevices(participant))
 }
 
 /** The words that follow "finished loading, but"; null when nothing was left out. */

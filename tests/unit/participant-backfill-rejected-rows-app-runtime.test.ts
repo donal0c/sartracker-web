@@ -410,6 +410,45 @@ describe('participant history containing unusable Traccar rows, through the app 
     await expect(app.finishMission()).resolves.toMatchObject({ status: 'finished' })
   }, 15_000)
 
+  it('shares why the last try failed, and drops it once that history loads [DON-472]', async () => {
+    let answersForAnotherDevice = true
+    const app = await startAppWithUnfinishedHistory({
+      history: (fromMs) => [sourceRow(1, fromMs + 60_000, answersForAnotherDevice ? { deviceId: 2 } : {})],
+    })
+    await vi.waitFor(() => expect(useParticipantStore.getState().historyFailures).toEqual({
+      missionId: app.missionId, byDeviceId: { [DEVICE_ID]: 'the tracking server answered with another device\'s positions' },
+    }), { timeout: 3_000 })
+    expect((await app.readCheckpoint()).completed).toBe(0)
+
+    answersForAnotherDevice = false
+    await app.tryAgain()
+    await vi.waitFor(async () => expect((await app.readCheckpoint()).completed).toBe(1), { timeout: 8_000 })
+    await vi.waitFor(() => expect(useParticipantStore.getState().historyFailures).toBeNull())
+  }, 15_000)
+
+  it('stops sharing a failure when tracking stops [DON-472]', async () => {
+    const app = await startAppWithUnfinishedHistory({ history: (fromMs) => [sourceRow(1, fromMs + 60_000, { deviceId: 2 })] })
+    await vi.waitFor(() => expect(useParticipantStore.getState().historyFailures).not.toBeNull(), { timeout: 3_000 })
+    await app.applyTrackingConfig(null)
+    expect(useParticipantStore.getState().historyFailures).toBeNull()
+  })
+
+  it('names the participant when the database refuses a downloaded position [DON-472]', async () => {
+    const app = await startAppWithUnfinishedHistory({
+      history: (fromMs) => [1, 2, 3].map((id) => sourceRow(id, fromMs + id * 60_000)),
+      overrideStore: (store) => ({
+        // The real store refuses this row itself; the client had accepted it.
+        persistTrackingPositionsBulk: (input) => store.persistTrackingPositionsBulk!({
+          ...input, positions: input.positions.map((position, index) => index === 1 ? { ...position, lat: 999 } : position),
+        }),
+      }),
+    })
+    await vi.waitFor(() => expect(useTrackingStore.getState().status.warning)
+      .toMatch(/EARLIER POSITIONS LEFT OUT.*Hill Team: 1 row between /u), { timeout: 3_000 })
+    await expect(app.realStore.listPositions(app.missionId)).resolves.toHaveLength(2)
+    expect(await missionPanelSummary(app)).toBe('1 device · earlier positions left out')
+  })
+
   it('reports a bad row on a window edge that only arrives with the next window, once', async () => {
     const leftOutAfterBothWindows = async (inFirstWindow: boolean) => {
       const app = await startAppWithUnfinishedHistory({

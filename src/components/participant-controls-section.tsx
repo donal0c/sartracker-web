@@ -3,7 +3,8 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } 
 import { LazyScreenBoundary } from './lazy-screen-boundary'
 import { isMissionModelEnabled } from '../features/runtime/mission-model-flag'
 import { participantRequestedEarlierHistory } from '../features/participants/participant-history-start'
-import { checkParticipantHistoryLeftOut, describeHistoryLeftOut } from '../features/participants/participant-history-exclusions'
+import { checkParticipantHistoryLeftOut, describeHistoryLeftOut, listParticipantHistoryDevices } from '../features/participants/participant-history-exclusions'
+import { describeLastHistoryFailure, describeServerHadNone, joinHistoryNotes } from '../features/participants/participant-history-none'
 import { useGroupListGap } from '../features/participants/use-group-list-gap'
 import { useParticipantStore } from '../features/participants/participant-store'
 import { useTrackingStore } from '../features/tracking/tracking-store'
@@ -42,6 +43,17 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
   /** Why finished history may not be called loaded, or null when nothing was left out [audit S1]. */
   const leftOutNote = (participant: MissionParticipant): string | null =>
     describeHistoryLeftOut(checkParticipantHistoryLeftOut(historyExclusions, participant), participant.kind === 'group')
+  const backfillCheckpoints = useParticipantStore((state) => state.backfillCheckpoints)
+  const historyFailures = useParticipantStore((state) => state.historyFailures)
+  /** Everything a participant's history line must say beyond "loading" or "loaded" [DON-472]. */
+  const historyNotes = (participant: MissionParticipant): HistoryNotes => {
+    const deviceIds = listParticipantHistoryDevices(participant)
+    return {
+      leftOutNote: leftOutNote(participant),
+      noneNote: describeServerHadNone(backfillCheckpoints, participant.mission_id, deviceIds, participant.kind === 'group' ? String : undefined),
+      failure: describeLastHistoryFailure(historyFailures, participant.mission_id, deviceIds),
+    }
+  }
   const membershipNotices = useParticipantStore((state) => state.membershipNotices)
   const envelope = useParticipantStore((state) => state.envelope)
   const checking = useParticipantStore((state) => state.saving || state.loading)
@@ -297,7 +309,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
           onConfirm={async (input) => controller?.resolveLegacyRoster(input) ?? null} />
       ))}
       {removedGroupHistory.map((participant) => <p className="text-xs" key={participant.id}>
-          Removed group {participant.team_name ?? participant.mission_team_id}: {simplified ? formatGroupEarlierPositionsPlain(participant, leftOutNote(participant)) : formatGroupBackfillStatus(participant, leftOutNote(participant))}
+          Removed group {participant.team_name ?? participant.mission_team_id}: {simplified ? formatGroupEarlierPositionsPlain(participant, historyNotes(participant)) : formatGroupBackfillStatus(participant, historyNotes(participant))}
         </p>)}
     </>
   )
@@ -341,7 +353,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
               {participant.kind === 'device' && participant.backfill_completed !== undefined ? (
                 <p className="mt-1 text-[11px] text-stone-300" data-testid="participant-backfill-status">
                   {participantRequestedEarlierHistory(participant)
-                    ? formatDeviceHistoryStatus(participant.backfill_completed === 1, leftOutNote(participant), simplified)
+                    ? formatDeviceHistoryStatus(participant.backfill_completed === 1, historyNotes(participant), simplified)
                     : simplified ? NO_EARLIER_POSITIONS_PLAIN : NO_EARLIER_HISTORY_STATUS}
                 </p>
               ) : null}
@@ -352,7 +364,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
                   {participantRequestedEarlierHistory(participant) ||
                     participant.backfill_scope_unknown === true ||
                     participant.backfill_scope_error
-                    ? simplified ? formatGroupEarlierPositionsPlain(participant, leftOutNote(participant)) : `History backfill: ${formatGroupBackfillStatus(participant, leftOutNote(participant))}`
+                    ? simplified ? formatGroupEarlierPositionsPlain(participant, historyNotes(participant)) : `History backfill: ${formatGroupBackfillStatus(participant, historyNotes(participant))}`
                     : simplified ? NO_EARLIER_POSITIONS_PLAIN : NO_EARLIER_HISTORY_STATUS}
                 </p>
               ) : null}
@@ -492,13 +504,28 @@ function CatalogueRefreshStatus(props: {
   return null
 }
 
-/** One person's history line; "loaded" or "complete" only when nothing was left out. */
-function formatDeviceHistoryStatus(finished: boolean, leftOutNote: string | null, simplified: boolean): string {
-  if (!finished) return simplified ? 'Earlier positions: still loading' : 'History backfill: pending / retrying'
-  if (leftOutNote !== null) {
-    return simplified ? `Earlier positions: finished loading, but ${leftOutNote}` : `History backfill: finished, but ${leftOutNote}`
-  }
-  return simplified ? 'Earlier positions: loaded' : 'History backfill: complete'
+/** What else must be said beside a participant's history status. */
+type HistoryNotes = {
+  /** What may be missing from finished history; null when nothing was left out. */
+  readonly leftOutNote: string | null
+  /** Says the tracking server had no earlier positions; null when it sent some [DON-472]. */
+  readonly noneNote: string | null
+  /** Why the last try failed, while history is still loading; null when it did not. */
+  readonly failure: string | null
+}
+
+/** One person's history line; "loaded" or "complete" only when positions came and none were left out. */
+function formatDeviceHistoryStatus(finished: boolean, { leftOutNote, noneNote, failure }: HistoryNotes, simplified: boolean): string {
+  if (!finished) return withFailure(simplified ? 'Earlier positions: still loading' : 'History backfill: pending / retrying', failure)
+  const notes = joinHistoryNotes(leftOutNote, noneNote)
+  if (notes === '') return simplified ? 'Earlier positions: loaded' : 'History backfill: complete'
+  if (!simplified) return `History backfill: finished${notes}`
+  return `Earlier positions: ${leftOutNote === null ? noneNote : `finished loading${notes}`}`
+}
+
+/** Adds why the last try failed to a line about history still loading. */
+function withFailure(status: string, failure: string | null): string {
+  return failure === null ? status : `${status}. ${failure}`
 }
 
 function formatGroupBackfillStatus(participant: {
@@ -508,7 +535,7 @@ function formatGroupBackfillStatus(participant: {
   readonly backfill_scope_attested?: boolean
   readonly backfill_scope_unknown?: boolean | null
   readonly backfill_scope_error?: string | null
-}, leftOutNote: string | null): string {
+}, { leftOutNote, noneNote, failure }: HistoryNotes): string {
   if (participant.backfill_scope_error) return participant.backfill_scope_error
   if (participant.backfill_scope_unknown === true) {
     return 'unknown historical group scope; review retained membership before finishing'
@@ -520,11 +547,10 @@ function formatGroupBackfillStatus(participant: {
     : participant.backfill_scope_inferred === true
     ? 'reconstructed group members'
     : 'required group members'
+  const notes = joinHistoryNotes(leftOutNote, noneNote)
   return completed === total
-    ? leftOutNote === null
-      ? `complete for ${total}/${total} ${memberLabel}`
-      : `finished for ${total}/${total} ${memberLabel}, but ${leftOutNote}`
-    : `pending / retrying for ${total - completed}/${total} ${memberLabel}`
+    ? `${notes === '' ? 'complete' : 'finished'} for ${total}/${total} ${memberLabel}${notes}`
+    : withFailure(`pending / retrying for ${total - completed}/${total} ${memberLabel}`, failure)
 }
 
 /**
@@ -540,7 +566,7 @@ function plainProvenance(provenance: ParticipantProvenance): string {
 /** The group history line in the simplified panel's plain words (DON-368). */
 function formatGroupEarlierPositionsPlain(
   participant: Parameters<typeof formatGroupBackfillStatus>[0],
-  leftOutNote: string | null,
+  { leftOutNote, noneNote, failure }: HistoryNotes,
 ): string {
   if (participant.backfill_scope_error) return 'Earlier positions: could not be loaded (see the warning above)'
   if (participant.backfill_scope_unknown === true) {
@@ -555,11 +581,10 @@ function formatGroupEarlierPositionsPlain(
     ? ' (members worked out from saved records)'
     : ''
   const people = `${total} ${total === 1 ? 'person' : 'people'}${source}`
+  const notes = joinHistoryNotes(leftOutNote, noneNote)
   return completed === total
-    ? leftOutNote === null
-      ? `Earlier positions: loaded for ${people}`
-      : `Earlier positions: finished loading for ${people}, but ${leftOutNote}`
-    : `Earlier positions: loading for ${total - completed} of ${total} people${source}`
+    ? `Earlier positions: ${notes === '' ? 'loaded' : 'finished loading'} for ${people}${notes}`
+    : withFailure(`Earlier positions: loading for ${total - completed} of ${total} people${source}`, failure)
 }
 
 function ParticipantPickerList(props: {

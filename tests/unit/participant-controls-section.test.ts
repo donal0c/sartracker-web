@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { ParticipantControlsSection } from '../../src/components/participant-controls-section'
-import { historyLeftOut, historyLoaded, historySettled, historyStillLoading, noEarlierHistoryAsked } from '../../scripts/team-smoke/lib/history-status.mjs'
+import { historyLeftOut, historyLoaded, historyServerHadNone, historySettled, historyStillLoading, noEarlierHistoryAsked } from '../../scripts/team-smoke/lib/history-status.mjs'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import type { ParticipantRuntimeController } from '../../src/features/participants/start-participant-runtime'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
@@ -602,6 +602,43 @@ describe('ParticipantControlsSection [DON-271]', () => {
           'Earlier positions: finished loading, but some positions were left out (see the Tracking panel)',
           'Earlier positions: finished loading for 2 people, but some positions were left out for 1 person (see the Tracking panel)',
         ])
+      })
+
+      it('says the server had none instead of "loaded" [DON-472]', () => {
+        const none = (deviceId: string) => ({
+          mission_id: 'mission-1', traccar_device_id: deviceId, window_from: earlier.effective_from, window_to: earlier.added_at,
+          reconciled_until: earlier.added_at, completed: 1, updated_at: earlier.added_at, server_had_none: 'all' as const,
+        })
+        useParticipantStore.setState({ backfillCheckpoints: [none('1'), none('4'), { ...none('5'), server_had_none: null }] })
+        const lines = finishedLines('simplified', [])
+        expect(lines).toEqual([
+          'Earlier positions: the tracking server had none',
+          'Earlier positions: finished loading for 2 people; the tracking server had none for 1',
+        ])
+        expect(lines.every((line) => historyServerHadNone(line) && historySettled(line) && !historyLoaded(line))).toBe(true)
+      })
+
+      it.each([
+        ['simplified', 'Earlier positions: finished loading for 2 people, but'],
+        ['standard', 'History backfill: finished for 2/2 required group members, but'],
+      ] as const)('says both when one group member had positions left out and another had none, %s [DON-472]', (variant, start) => {
+        useParticipantStore.setState({ backfillCheckpoints: ['1', '4', '5'].map((deviceId) => ({
+          mission_id: 'mission-1', traccar_device_id: deviceId, window_from: earlier.effective_from, window_to: earlier.added_at,
+          reconciled_until: earlier.added_at, completed: 1, updated_at: earlier.added_at, server_had_none: deviceId === '5' ? 'all' as const : null,
+        })) })
+        const line = finishedLines(variant, [leftOut('4')])[1]
+        expect(line).toBe(`${start} some positions were left out for 1 person (see the Tracking panel); the tracking server had none for 1`)
+      })
+
+      it('says why the last try failed while history is still loading [DON-472]', () => {
+        useParticipantStore.setState({
+          participants: rows.map((row) => row.id === 'loaded' ? { ...row, backfill_completed: 0 } : row).filter((row) => row.id === 'loaded') as never,
+          historyFailures: { missionId: 'mission-1', byDeviceId: { 1: 'the tracking server refused the login', 9: 'another reason' } },
+        })
+        render(React.createElement(ParticipantControlsSection, { phase: 'active', variant: 'simplified', part: 'admin' }))
+        const line = document.querySelector('[data-testid="participant-backfill-status"]')?.textContent ?? ''
+        expect(line).toBe('Earlier positions: still loading. Last try failed: the tracking server refused the login.')
+        expect(historyStillLoading(line)).toBe(true)
       })
 
       it('marks only whoever is affected', () => {

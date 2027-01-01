@@ -21,6 +21,7 @@ import type { MissionTimerState } from './mission-timers'
 import { useMissionTimer } from './use-mission-timer'
 import { useGovernanceAdminRoster, type AdminRosterStatus } from './use-governance-admin-roster'
 import { checkHistoryLeftOut, describeHistoryLeftOut } from '../participants/participant-history-exclusions'
+import { describeMissionHadNone } from '../participants/participant-history-none'
 import { useParticipantStore } from '../participants/participant-store'
 import { StartSelectionRefused } from '../participants/start-participant-runtime'
 import { isMissionModelEnabled } from '../runtime/mission-model-flag'
@@ -172,6 +173,8 @@ export function useMissionControlViewModel(): MissionControlViewModel {
   const historyExclusions = useParticipantStore((state) => state.historyExclusions)
   const participantError = useParticipantStore((state) => state.error)
   const backfillCheckpoints = useParticipantStore((state) => state.backfillCheckpoints)
+  const noneNote = useParticipantStore((state) => describeMissionHadNone(
+    state, currentMission?.id ?? null, (count) => `${count} ${count === 1 ? 'person' : 'people'}`))
   /** Shows a mission action failure; any history refusal it replaces goes. */
   const setActionError = useCallback((message: string | null) => {
     messageGeneration.current += 1
@@ -197,7 +200,7 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     ? actionErrorState
     : historyNowLoaded
       ? describeHistoryNowLoaded(describeHistoryLeftOut(
-        checkHistoryLeftOut(historyExclusions, finishBlock.missionId)))
+        checkHistoryLeftOut(historyExclusions, finishBlock.missionId)), noneNote)
       : historyMayHaveLoaded
         ? `${HISTORY_MAY_HAVE_LOADED_NOTE}${
           finishBlock.retryError === null ? '' : ` Try again did not work: ${finishBlock.retryError}`}`

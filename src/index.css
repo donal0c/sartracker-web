@@ -804,13 +804,15 @@ body {
 .ws-clocks span { font-size: 12px; color: var(--ws-muted); }
 .ws-clocks strong { font-family: ui-monospace, Menlo, monospace; font-size: 17px; font-weight: 800; }
 .ws-health { position: relative; display: flex; min-width: 0; overflow: hidden; flex: 1; flex-direction: column; justify-content: center; border: 1px solid transparent; padding: 0.1rem 0.7rem; text-align: left; line-height: 1.25; }
-/* One line, so a long message never grows the top bar and moves what is under the pointer (DON-261). The short problem words come first and are never cut; only the rest may end in "…". The full words are in the label and the Tracking panel. */
-.ws-health strong { display: flex; min-width: 0; font-size: 15px; line-height: 1.2; white-space: nowrap; }
+/* A fixed height, so a long message never grows the top bar and moves what is under the pointer (DON-261). The short problem words come first and are never cut; the rest wraps onto a second line (DON-471) and only past that ends in "…". The full words are in the label and the Tracking panel. */
+.ws-health strong { display: flex; min-width: 0; align-items: center; font-size: 15px; line-height: 1.2; white-space: nowrap; }
 .ws-health-icon { flex-shrink: 0; margin-right: 0.35rem; }
 .ws-health-problems { flex-shrink: 0; }
 .ws-health-measure { position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: none; white-space: pre; }
-.ws-health-detail { min-width: 0; margin-left: 0.5rem; overflow: hidden; font-weight: 500; text-overflow: ellipsis; }
+.ws-health-detail { display: -webkit-box; min-width: 0; margin-left: 0.5rem; overflow: hidden; font-size: 13px; font-weight: 500; line-height: 1.05; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .ws-health-time { font-size: 12px; color: var(--ws-muted); white-space: nowrap; }
+.ws-health:has(.ws-health-detail) { padding-block: 0; }
+.ws-health:has(.ws-health-detail) .ws-health-time { line-height: 1; }
 .ws-health-ok strong { color: var(--ws-ok); }
 .ws-health-neutral strong { color: var(--ws-neutral); }
 .ws-health-warning { border-color: var(--ws-attention-edge); background: var(--ws-attention-bg); }

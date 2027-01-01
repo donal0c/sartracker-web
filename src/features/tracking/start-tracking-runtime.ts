@@ -68,7 +68,8 @@ import {
   runParticipantBackfillPass,
 } from '../participants/participant-backfill-runtime'
 import { createParticipantHistoryExclusionReader } from '../participants/participant-history-exclusions'
-import { applyParticipantHistoryExclusions } from '../participants/participant-store'
+import { describeParticipantHistoryFailure } from '../participants/participant-history-failures'
+import { applyParticipantHistoryExclusions, applyParticipantHistoryFailures } from '../participants/participant-store'
 import {
   PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED,
   type ParticipantHistoryRetryOutcome,
@@ -390,6 +391,7 @@ export type TrackingRuntimeMissionStore = {
     readonly reconciled_until: string
     readonly completed: boolean
     readonly left_out?: ParticipantHistoryLeftOutRows
+    readonly received_none?: boolean
   }) => Promise<unknown>
   /** What settled participant history had to leave out, per device. */
   readonly listParticipantHistoryExclusions?: (
@@ -553,6 +555,12 @@ export async function startTrackingRuntime(
   } | null = null
   /** Checkpoints whose last answer held another device's rows, until one settles. */
   const participantBackfillWrongDevice = new Map<string, ParticipantBackfillCheckpoint>()
+  /** Why each checkpoint's last try failed, until it settles, or the mission or connection changes [DON-472]. */
+  const participantBackfillFailures = new Map<string, {
+    readonly missionId: string
+    readonly deviceId: string
+    readonly reason: string
+  }>()
   let participantBackfillRetryTimer: ReturnType<typeof setTimeout> | null = null
   // Try again pressed while a pass was running: run another as soon as it ends.
   let participantBackfillRetryRequested = false
@@ -618,6 +626,17 @@ export async function startTrackingRuntime(
     publish: applyParticipantHistoryExclusions,
     logger,
   })
+
+  /** Shares the current mission's failure reasons, unless this runtime has stopped or been replaced. */
+  function publishParticipantBackfillFailures(): void {
+    if (!acceptingRuntimeUpdates || runtimeGeneration !== activeTrackingRuntimeGeneration) return
+    const missionId = useMissionStore.getState().currentMission?.id ?? null
+    const current = [...participantBackfillFailures.values()].filter((failure) => failure.missionId === missionId)
+    applyParticipantHistoryFailures(missionId === null || current.length === 0 ? null : {
+      missionId, byDeviceId: Object.fromEntries(current.map((failure) => [failure.deviceId, failure.reason])),
+    })
+  }
+  publishParticipantBackfillFailures()
 
   if (dependencies.config === null) {
     latestTrackingStatus = {
@@ -1491,6 +1510,8 @@ export async function startTrackingRuntime(
       currentContacts.clear()
       currentTransportFreshness.reset()
       cachedOperationalDataWarning = null
+      participantBackfillFailures.clear()
+      publishParticipantBackfillFailures()
       participantHistoryExclusions.clear()
       refreshTrackingStatus()
       void participantHistoryExclusions.refresh()
@@ -1557,6 +1578,8 @@ export async function startTrackingRuntime(
     () => {
       clearBreadcrumbTransferStatus()
       if (clearActiveBreadcrumbTransferStatus === clearBreadcrumbTransferStatus) clearActiveBreadcrumbTransferStatus = null
+      participantBackfillFailures.clear()
+      publishParticipantBackfillFailures()
       participantHistoryExclusions.dispose()
       acceptingRuntimeUpdates = false
       selectedSeedController?.abort()
@@ -1726,6 +1749,8 @@ export async function startTrackingRuntime(
     }
     deferredOperationalSnapshot = null
     client = nextClient
+    participantBackfillFailures.clear()
+    publishParticipantBackfillFailures()
     if (nextClient === null) {
       pollerGeneration++
       selectedSeedController?.abort()
@@ -2399,6 +2424,15 @@ export async function startTrackingRuntime(
       } catch (error) {
         if (participantBackfillAbortController.signal.aborted) throw error
         noteParticipantBackfillFailure(checkpoint, state, error)
+        // A replaced connection's late failure says nothing about the new one.
+        if (requestClient === client) {
+          participantBackfillFailures.set(key, {
+            missionId: checkpoint.mission_id,
+            deviceId: checkpoint.traccar_device_id,
+            reason: describeParticipantHistoryFailure(error),
+          })
+          publishParticipantBackfillFailures()
+        }
         return { kind: 'continue' }
       }
       if (leftOut !== null) {
@@ -2410,6 +2444,7 @@ export async function startTrackingRuntime(
         })
       }
       if (participantBackfillWrongDevice.delete(key)) refreshTrackingStatus()
+      if (participantBackfillFailures.delete(key)) publishParticipantBackfillFailures()
       state.failureCount = 0
       state.retryAtMs = 0
       state.successCount += 1
