@@ -109,7 +109,7 @@ Report PASS or FAIL for each item and overall.`,
     await page.getByTestId('search-pass-record').click()
     await page.getByTestId('search-pass-outcome').selectOption('full')
     await page.getByTestId('search-pass-record').click()
-    await expect(page.locator('[data-testid^="search-pass-search-pass-"]')).toHaveCount(2)
+    await expect(page.getByTestId('search-pass-page').locator('[data-testid^="search-pass-"]')).toHaveCount(2)
 
     await captureElementAndRegister(page, 'mission-review-workspace', {
       testId: 'search-pass-coordinator-entry-authority',
@@ -159,7 +159,7 @@ Report PASS or FAIL for each item and overall.`,
     await page.getByRole('button', { name: 'Search Passes', exact: true }).click()
     await expect(page.getByTestId('search-operations-read-only')).toBeVisible()
     await expect(page.getByTestId('search-operations-workspace')).toContainText('Area Alpha')
-    await expect(page.locator('[data-testid^="search-pass-search-pass-"]')).toHaveCount(2)
+    await expect(page.getByTestId('search-pass-page').locator('[data-testid^="search-pass-"]')).toHaveCount(2)
     await expect(page.getByTestId('search-assignment-record')).toBeDisabled()
     await expect(page.getByTestId('search-pass-record')).toBeDisabled()
 

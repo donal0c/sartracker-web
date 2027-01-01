@@ -88,7 +88,7 @@ test.describe('PR5 mission evidence and repeated search passes [DON-279]', () =>
     await expect(page.getByTestId('search-operation-error')).toContainText(
       'Search pass start cannot be before its assignment outing start',
     )
-    await expect(page.locator('[data-testid^="search-pass-search-pass-"]')).toHaveCount(0)
+    await expect(page.getByTestId('search-pass-page').locator('[data-testid^="search-pass-"]')).toHaveCount(0)
 
     await page.getByTestId('search-pass-start').fill(
       formatDublinDateTimeLocal(passWindow.outingStart),
@@ -101,7 +101,7 @@ test.describe('PR5 mission evidence and repeated search passes [DON-279]', () =>
     await page.getByTestId('search-pass-outcome').selectOption('full')
     await page.getByTestId('search-pass-record').click()
 
-    await expect(page.locator('[data-testid^="search-pass-search-pass-"]')).toHaveCount(2)
+    await expect(page.getByTestId('search-pass-page').locator('[data-testid^="search-pass-"]')).toHaveCount(2)
     await expect(page.getByTestId('search-operations-workspace')).toContainText('Coordinator-declared: partial')
     await expect(page.getByTestId('search-operations-workspace')).toContainText('Coordinator-declared: full')
     await expect(page.getByTestId('search-operation-passes-page-controls')).toContainText(
@@ -109,13 +109,13 @@ test.describe('PR5 mission evidence and repeated search passes [DON-279]', () =>
     )
     await page.getByTestId('search-operation-passes-search').fill('full')
     await page.getByTestId('search-operation-passes-search-apply').click()
-    await expect(page.locator('[data-testid^="search-pass-search-pass-"]')).toHaveCount(1)
+    await expect(page.getByTestId('search-pass-page').locator('[data-testid^="search-pass-"]')).toHaveCount(1)
     await expect(page.getByTestId('search-pass-page')).toContainText('Coordinator-declared: full')
 
     await page.getByRole('button', { name: 'Mission Details', exact: true }).click()
     await page.getByRole('button', { name: 'Search Passes', exact: true }).click()
     await expect(page.getByTestId('search-operation-passes-search')).toHaveValue('full')
-    await expect(page.locator('[data-testid^="search-pass-search-pass-"]')).toHaveCount(1)
+    await expect(page.getByTestId('search-pass-page').locator('[data-testid^="search-pass-"]')).toHaveCount(1)
     await expect(page.getByTestId('search-pass-page')).toContainText('Coordinator-declared: full')
 
     const recorded = await page.evaluate(() => {
