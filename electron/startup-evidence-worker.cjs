@@ -78,7 +78,10 @@ async function dispatch(message) {
         value = await crashLog.markSessionStart()
         break
       case 'crash.markCleanExit':
-        value = await crashLog.markCleanExit()
+        value = await crashLog.markCleanExit(message.input)
+        break
+      case 'crash.readPreviousSession':
+        value = await crashLog.readPreviousSession()
         break
       case 'crash.hadUncleanShutdown':
         value = await crashLog.hadUncleanShutdown()

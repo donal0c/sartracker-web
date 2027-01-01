@@ -9,6 +9,7 @@ const CRASH_DIR_NAME = 'crashes'
 const CRASH_LOG_FILE_NAME = 'crash-log.json'
 const CLEAN_EXIT_FILE_NAME = 'last-clean-exit'
 const ACTIVE_SESSION_FILE_NAME = 'active-session'
+const RECOVERED_RENDERER_TAG = '\nrenderer-recovered:'
 const DEFAULT_MAX_ENTRIES = 10
 
 // `render-process-gone` fires on normal window teardown (`clean-exit`) as well as on
@@ -60,7 +61,8 @@ function createCrashLog(options) {
     readRecent,
     markSessionStart,
     markCleanExit,
-    hadUncleanShutdown,
+    readPreviousSession,
+    hadUncleanShutdown: async () => (await readPreviousSession()).requiresRecovery,
     crashLogPath,
   }
 
@@ -112,9 +114,18 @@ function createCrashLog(options) {
     return entries
   }
 
-  async function markCleanExit() {
+  async function markCleanExit({ rendererRecovered = false } = {}) {
     await ensureCrashDirectory()
-    await writeFileDurably(cleanExitPath, now())
+    // The operator notice belongs to this completed exit. A crash before
+    // active-session is removed must still trigger the full recovery check.
+    let marker = now()
+    if (rendererRecovered) {
+      // Bind the receipt to the last observed record. A later fault without
+      // a start marker must still count, even if the clock moved backwards.
+      const lastCrash = (await readRecent(1))[0]
+      marker += RECOVERED_RENDERER_TAG + (lastCrash?.ts ?? 'none')
+    }
+    await writeFileDurably(cleanExitPath, marker)
     await removeFileDurably(activeSessionPath)
   }
 
@@ -123,28 +134,24 @@ function createCrashLog(options) {
     await writeFileDurably(activeSessionPath, now())
   }
 
-  async function hadUncleanShutdown() {
+  /** Distinguishes a crash followed by a drained replacement from an unfinished session. */
+  async function readPreviousSession() {
     if (await fileExists(activeSessionPath, fileSystem)) {
-      return true
+      return { requiresRecovery: true, rendererRecovered: false }
     }
     const entries = await readAll()
-    if (entries.length === 0) {
-      return false
-    }
-
     const lastCrashTs = entries[entries.length - 1]?.ts ?? null
-    if (lastCrashTs === null) {
-      return false
+    const lastCleanExit = await readCleanExitMarker()
+    const receipt = lastCleanExit?.split(RECOVERED_RENDERER_TAG)[1]
+    if (receipt !== undefined) {
+      const rendererRecovered = receipt === (lastCrashTs ?? 'none')
+      return { requiresRecovery: !rendererRecovered, rendererRecovered }
     }
-
-    const lastCleanExitTs = await readCleanExitTimestamp()
-    if (lastCleanExitTs === null) {
-      // A crash on record but no clean exit ever marked: treat as unclean.
-      return true
+    // Legacy profiles may have a recorded crash without an active marker.
+    return {
+      requiresRecovery: lastCrashTs !== null && (lastCleanExit === null || lastCrashTs > lastCleanExit),
+      rendererRecovered: false,
     }
-
-    // Unclean only when the most recent crash happened after the last clean exit.
-    return lastCrashTs > lastCleanExitTs
   }
 
   async function readAll() {
@@ -163,7 +170,7 @@ function createCrashLog(options) {
     }
   }
 
-  async function readCleanExitTimestamp() {
+  async function readCleanExitMarker() {
     try {
       if (!(await assertRegularFileOrAbsent(cleanExitPath, fileSystem))) return null
       const contents = await fileSystem.readFile(cleanExitPath, 'utf8')

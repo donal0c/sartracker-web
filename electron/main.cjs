@@ -471,9 +471,6 @@ async function createWindow(
         retryPromise: null,
       }
       electronRuntimeContext.archiveReviewRendererLossFence = rendererLossFence
-      // The session stays unclean even if a replacement window loads, so the
-      // next launch still shows the crash-recovery notice [M-45].
-      rendererFaultThisSession = true
       // Claimed before destroy so window-all-closed does not quit the app
       // while the replacement window is being prepared [M-45]. Each crash
       // holds its own claim until its recovery settles [DON-359].
@@ -1557,7 +1554,7 @@ function registerIpcHandlers(
   crashLog,
   runtimeLog,
   archiveReviewSessionManager,
-  previousSessionEndedUncleanly,
+  previousSession,
 ) {
   const requests = createTraccarRequests()
   ipcMain.handle(TRACCAR_REQUEST_CHANNEL, createTraccarHttpRequestHandler(settingsStore, requests))
@@ -1623,7 +1620,10 @@ function registerIpcHandlers(
     // as a crash, including after a clean quit [DON-284].
     const recentCrashes = await crashLog.readRecent(1)
     return {
-      uncleanShutdown: previousSessionEndedUncleanly === true,
+      // The existing diagnostics flag includes a renderer crash even after
+      // recovery [M-45]. Only requiresRecovery fences mission history.
+      uncleanShutdown: previousSession.requiresRecovery || previousSession.rendererRecovered,
+      rendererRecovered: previousSession.rendererRecovered,
       lastCrash: recentCrashes[recentCrashes.length - 1] ?? null,
     }
   })
@@ -2430,14 +2430,16 @@ async function startElectronApp(startupWatchdog) {
     runtimeLog,
     validationMode: validationUserDataPath !== undefined,
   })
-  const [, previousSessionEndedUncleanly] = await startupWatchdog.runParallel([
+  const [, previousSession] = await startupWatchdog.runParallel([
     {
       stage: 'storage diagnostics initialization',
       operation: () => storageDiagnostics.initialize(),
     },
     {
       stage: 'previous crash-state inspection',
-      operation: () => crashLog.hadUncleanShutdown(),
+      operation: async () => crashLog.readPreviousSession
+        ? crashLog.readPreviousSession()
+        : { requiresRecovery: await crashLog.hadUncleanShutdown(), rendererRecovered: false },
     },
   ])
   await startupWatchdog.run(
@@ -2537,7 +2539,7 @@ async function startElectronApp(startupWatchdog) {
     }),
   })
   electronRuntimeContext.rendererTeardownCoordinator = rendererTeardownCoordinator
-  if (previousSessionEndedUncleanly) {
+  if (previousSession.requiresRecovery) {
     await startupWatchdog.run(
       'previous-session renderer fence',
       () => rendererTeardownCoordinator.markRendererUnavailable(),
@@ -2659,7 +2661,7 @@ async function startElectronApp(startupWatchdog) {
     crashLog,
     runtimeLog,
     archiveReviewSessionManager,
-    previousSessionEndedUncleanly,
+    previousSession,
   )
   // Watched GPX folders survive a restart per mission [DON-337].
   registerGpxWatchedFolderHandlers({
@@ -2734,7 +2736,7 @@ function startEventLoopDiagnostics(storageDiagnostics) {
  */
 async function markCleanExitFailSafe(crashLog, runtimeLog) {
   try {
-    await crashLog.markCleanExit()
+    await crashLog.markCleanExit({ rendererRecovered: rendererCrashSequence > 0 })
   } catch (error) {
     void Promise.resolve()
       .then(() => runtimeLog?.append({
@@ -2768,7 +2770,7 @@ const TRACKING_STOPPED_REASON = 'tracking_stopped'
 let missionServicesClosed = false
 let missionStoreClosed = false
 // Renderer crash recovery state [M-45].
-let rendererFaultThisSession = false
+let recoveredRendererSequence = 0
 // Crashes whose recovery has not settled; window-all-closed must not quit
 // while any is outstanding.
 let activeRendererWindowRecoveries = 0
@@ -2844,9 +2846,9 @@ async function markCleanExitAndQuit(
     // between, the next launch runs its checks, which is the safe side [DON-480].
     // A fatal response that withheld relaunch left this session unclean; the
     // next launch must still run its unclean-shutdown mission checks.
-    // A renderer crash this session also keeps it unclean, so the next launch
-    // shows the crash-recovery notice even after a replacement window [M-45].
-    if (terminalFaultState.allowsCleanExitMarker() && !rendererFaultThisSession) {
+    // A later crash during recovery or quit must keep the active marker. A
+    // recovered renderer followed by a drained quit only needs a notice.
+    if (terminalFaultState.allowsCleanExitMarker() && recoveredRendererSequence === rendererCrashSequence) {
       await markCleanExitFailSafe(crashLog, runtimeLog)
     }
     // Before the log writer stops, so a failure to clear the photo viewing
@@ -3056,6 +3058,7 @@ async function recoverOperationalWindowAfterCrash(reason, runtimeLog) {
       appendRecoveryEvent(runtimeLog, 'warn', 'renderer_window_recovery_superseded', reason)
       return
     }
+    recoveredRendererSequence = crashSequence
     appendRecoveryEvent(runtimeLog, 'warn', 'renderer_window_recovered', reason)
     void Promise.resolve()
       .then(() => dialog.showMessageBox(window, {
