@@ -43,8 +43,8 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
     return () => { active = false }
   }, [api, missionId])
 
-  if (!records || !links || failed || (!gpx.statusUnavailable && gpx.gpxSourceWarning?.startsWith('GPX source status uncertain.')) ||
-      gpx.activeMissionId !== missionId) {
+  const uncertain = gpx.gpxSourceWarning?.startsWith('GPX source status uncertain.')
+  if (!records || !links || failed || gpx.activeMissionId !== missionId) {
     return <p role="status">{problem || gpx.gpxSourceWarning || (failed ? 'Check search area loading.' :
       'Waiting for GPX sources and links. If unavailable, rescan or reopen groups.')}</p>
   }
@@ -65,7 +65,7 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
   const reliable = gpx.mapCountScope === 'mission'
   const linkable = !!folder && groups.has(folder) && folder !== 'shared'
   const unavailable = busy || gpx.loading || gpx.importing || gpx.mapCountScope === 'pending'
-  const canEdit = !unavailable && !gpx.statusUnavailable
+  const canEdit = !unavailable && !gpx.statusUnavailable && !uncertain
   const missing = new Set(gpx.missingGpxIds)
   const copies = new Set(gpx.savedCopies)
   const held = new Set(gpx.heldGpxIds)
@@ -164,10 +164,11 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
   }
 
   return <section className="space-y-2 py-2 text-xs text-stone-100">
+    {uncertain && <p role="alert" className="text-amber-200">Last known file status only. Check original files before relying on these tracks.</p>}
     <p>{all.length} active across all pages · {groups.get('')?.length} unallocated · {groups.get('shared')?.length} shared across folders</p>
     <p>Tick to include in this session. Layers and hidden days still apply. Tracks do not prove coverage.</p>
     {gpx.repairToken && <div className="text-amber-200">
-      <p>Repair keeps damaged files and checks watched originals. Unverified tracks stay off unless you select a saved copy.</p>
+      <p>Repair keeps damaged files and checks watched originals. Older tracks without fingerprints can reappear with warnings. Other unverified tracks stay off unless you select a saved copy.</p>
       <button className={button} disabled={unavailable} onClick={() => void confirmLocation(gpx.repairToken!)}>Repair GPX file status</button>
     </div>}
     {gpx.unconfirmedGpxFolders?.map(item => <div key={item.identity} className="text-amber-200">

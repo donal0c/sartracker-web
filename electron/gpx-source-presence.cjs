@@ -151,7 +151,8 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
           displayName: row.display_name, outingId: row.outing_id }
         if (row.alias) record.paths.push(row.alias)
         if (!row.content_sha256) {
-          if (!record.retired && coveringWatch(row.source_path, watches)) record.unverifiable = true
+          if (!record.retired) record.unverifiable = true
+          continue
         }
         for (const source of [row.source_path, row.alias]) {
           if (!source) continue
@@ -159,7 +160,7 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
             if (inputs.get(source).id !== row.id) throw new Error('GPX source identities conflict. Check the original files.')
             continue
           }
-          const root = row.content_sha256 ? coveringWatch(source, watches) : undefined
+          const root = coveringWatch(source, watches)
           inputs.set(source, { source, root, id: row.id, hash: row.content_sha256, retired: row.retired_at,
             key: digest(JSON.stringify([row.id, source, row.content_sha256])) })
         }
@@ -287,10 +288,10 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
       const notice = [
         heldGpxIds.length ? 'Some repaired tracks are unverified and off by default. Watch their original folders or choose saved copies.' : '',
         unverified ? 'GPX files unverified for ' + unverified + (unverified === 1 ? ' track.' : ' tracks.') +
-          ' Saved tracks may still appear on the map. Check GPX groups and days.' : '',
+          ' Check each track in GPX groups and days.' : '',
         unconfirmed.size ? 'GPX folder changed or files were already absent. Verify the location before confirming.' : '',
         Object.values(sources).some(row => !row.retired && row.unchecked) ? 'Check all recorded paths, including copies outside watches.' : '',
-        Object.values(sources).some(row => row.unverifiable) ? 'Older tracks lack file fingerprints. Check the original files manually.' : '',
+        Object.values(sources).some(row => row.unverifiable) ? 'Older tracks lack file fingerprints. They can still appear on the map. Check the original files manually.' : '',
         missing.length ? missing.length + (missing.length === 1 ? ' GPX track' : ' GPX tracks') + ' missing. Saved tracks stay off the map by default. Check watches and rescan, or review saved copies in GPX groups and days.' : '',
         returned.size ? 'Retired GPX files returned. Check Retired tracks and choose Restore if needed. ' +
           [...returned].slice(0, 3).map(id => sources[id].displayName).join(', ') : '',

@@ -868,15 +868,16 @@ export async function startGpxRuntime(
       const { version, ...next } = await read(mission, complete, sourceVersion,
         JSON.stringify([state.watchedDirectories, state.areaRoot ?? null]), ...(confirm ? [confirm] : []))
       if (!current()) return false
+      const checked = complete || !state.watchedDirectories.length
       if (version === sourceVersion) {
-        if (complete && sourceError) {
+        if (checked && sourceError) {
           sourceError = ''
           state = { ...state, gpxSourceWarning: sourceNotice }
           publishRuntime()
         }
         return true
       }
-      if (complete) sourceError = ''
+      if (checked) sourceError = ''
       if (version !== sourceVersion) sourceNotice = next.gpxSourceWarning ?? null
       sourceVersion = version
       // An assignment may have committed between the native snapshot and its delivery.
