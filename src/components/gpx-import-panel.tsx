@@ -59,9 +59,18 @@ export function GpxImportPanel() {
   const [foldersOpen, setFoldersOpen] = useState(false)
   const [chosenRoot, setChosenRoot] = useState<{ mission: string; path: string } | null>(null)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
-  const areaRoot = !gpxImportSource.areaFolders || activeMissionId === null || openMissionId !== activeMissionId
-    ? null : chosenRoot?.mission === activeMissionId && watchedDirectories.includes(chosenRoot.path)
-      ? chosenRoot.path : watchedDirectories[0] ?? null
+  const areaRoot = foldersOpen && chosenRoot?.mission === activeMissionId && openMissionId === activeMissionId
+    && watchedDirectories.includes(chosenRoot.path) ? chosenRoot.path : null
+  useEffect(() => {
+    if (!chosenRoot) return
+    const unsubscribe = useGpxStore.subscribe(next => {
+      if (next.activeMissionId !== chosenRoot.mission || !next.watchedDirectories.includes(chosenRoot.path)) setChosenRoot(null)
+    })
+    const stop = useMissionStore.subscribe(next => {
+      if (next.currentMission?.id !== chosenRoot.mission) setChosenRoot(null)
+    })
+    return () => { unsubscribe(); stop() }
+  }, [chosenRoot])
   const groupedImports = useMemo(() => groupGpxPage(imports, areaRoot), [imports, areaRoot])
   const retryMapOnly = watchedDirectories.length === 0 && mapCountScope === 'stale'
   const watchNotice = useGpxStore((state) => state.watchNotice)
@@ -298,19 +307,19 @@ export function GpxImportPanel() {
           title="Watched Folders"
         />
 
-        {areaRoot !== null && activeMissionId !== null && gpxImportSource.areaFolders && (
+        {watchedDirectories.length > 0 && activeMissionId !== null && activeMissionId === openMissionId && gpxImportSource.areaFolders && (
           <div className="space-y-2 text-xs">
             <button type="button" className="rounded-lg border border-stone-500 bg-stone-800 px-3 py-2 font-semibold"
-              data-testid="gpx-area-open" aria-expanded={foldersOpen} onClick={() => setFoldersOpen(!foldersOpen)}>
+              data-testid="gpx-area-open" aria-expanded={foldersOpen} onClick={() => { setChosenRoot(null); setFoldersOpen(!foldersOpen) }}>
               {foldersOpen ? 'Close area folders' : 'Manage area folders'}
             </button>
-            <p className="break-all text-stone-300">This page groups tracks by recorded folder under {areaRoot}. Copies can share one track. Other tracks stay under Unallocated.</p>
+            {areaRoot && <p className="break-all text-stone-300">This page groups tracks by recorded folder under {areaRoot}. Copies can share one track. Other tracks stay under Unallocated.</p>}
             {foldersOpen && <div className="h-80 overflow-y-auto">
               <Suspense fallback={<p role="status">Opening area folders…</p>}>
                 <GpxAreaFolders key={JSON.stringify([activeMissionId, areaRoot])}
-                  root={areaRoot} roots={watchedDirectories} missionId={activeMissionId}
+                  root={areaRoot ?? ''} roots={watchedDirectories} missionId={activeMissionId}
                   source={gpxImportSource.areaFolders} disabled={!canImport}
-                  chooseRoot={path => setChosenRoot({ mission: activeMissionId, path })}
+                  chooseRoot={path => setChosenRoot(path ? { mission: activeMissionId, path } : null)}
                   watch={async path => {
                     if (!controller) throw new Error('GPX is not ready. Retry when the mission opens.')
                     const request = beginRequest(activeMissionId)
@@ -738,7 +747,7 @@ function PanelList(props: {
               // Close open controls when a scan changes the file or its contents.
               key={`${item.id}\n${item.secondary}\n${item.revision ?? ''}`}
             >
-              {item.heading && <h4 className="break-all text-xs font-bold text-amber-200">{item.heading}</h4>}
+              {item.heading && <h4 className="break-all text-xs font-bold text-stone-200">{item.heading}</h4>}
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className={(props.wrapPaths ? 'break-all' : 'truncate') + ' text-sm font-medium text-stone-100'}>{item.primary}</p>

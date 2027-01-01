@@ -94,6 +94,28 @@ function startAppRun(userDataPath: string, chosenDirectory: string | null, logge
 }
 
 describe('watched GPX folders through IPC across a restart [DON-337]', () => {
+  it('confirms Windows creation without opening a directory handle and keeps both collision and audit errors [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const chosen = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, chosen)
+    const fs = await import('node:fs/promises')
+    const root = await fs.realpath(chosen)
+    const open = vi.fn().mockRejectedValue(new Error('Directory handle refused'))
+    const module = { exports: {} as { areaFolderOperation: (input: unknown) => Promise<string> } }
+    runInNewContext(readFileSync('electron/gpx-area-folders.cjs', 'utf8'), {
+      module, process: { platform: 'win32' },
+      require: (specifier: string) => specifier === 'node:fs/promises' ? { ...fs, open } : require(specifier),
+    })
+    const record = vi.fn(async (event: string) => {
+      if (event === 'gpx_area_folder_failed') throw new Error('Audit unavailable')
+    })
+    const input = { root, name: 'SA1', action: 'create', userDataPath: profile, record }
+    await expect(module.exports.areaFolderOperation(input)).resolves.toBe(path.join(root, 'SA1'))
+    expect(open).not.toHaveBeenCalled()
+    expect(record).toHaveBeenCalledWith('gpx_area_folder_created')
+    await expect(module.exports.areaFolderOperation(input)).rejects.toThrow(/already in use.*record/i)
+  })
+
   it('leaves storage untouched on an audit refusal or missing volume [DON-536]', async () => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
     const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))

@@ -33,12 +33,22 @@ describe('GPX operator action results [DON-274]', () => {
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
 
+  /** Choose a root explicitly. No row order may nominate the target of an on-disk write. */
+  async function selectAreaRoot(path: string) {
+    const select = host.querySelector('[data-testid="gpx-area-root"]') as HTMLSelectElement
+    await act(async () => {
+      select.value = path
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+  }
+
   it('shows a failed create beside its draft and keeps the entered name [DON-536]', async () => {
     source.areaFolders.create.mockRejectedValue(new Error('That name is already in use.'))
     useMissionStore.setState({ currentMission: { id: 'mission-a', name: 'Search' } as never })
     useGpxStore.setState({ controller: {} as GpxRuntimeController })
     act(() => root.render(createElement(GpxImportPanel)))
     await click('gpx-area-open')
+    await selectAreaRoot('/tracks')
     const field = host.querySelector('[data-testid="gpx-area-name"]') as HTMLInputElement
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'SA1')
@@ -67,6 +77,7 @@ describe('GPX operator action results [DON-274]', () => {
     source.areaFolders.check.mockResolvedValue('/tracks/SA2')
     useMissionStore.setState({ currentMission: { id: 'mission-a', name: 'Search' } as never })
     useGpxStore.setState({ controller: { addWatchedDirectory } as unknown as GpxRuntimeController,
+      watchedDirectories: ['/tracks/SA1', '/tracks'],
       imports: ['/tracks/SA1/a.gpx', '/tracks/b.gpx', '/tracks2/SA1/else.gpx'].map((source_path, i) => ({
         id: 'track-' + i, mission_id: 'mission-a', source_path, file_name: 'track.gpx', display_name: 'Team ' + i,
         geometry_json: '{"type":"MultiLineString","coordinates":[]}', metadata_json: null,
@@ -74,9 +85,14 @@ describe('GPX operator action results [DON-274]', () => {
       })) })
     act(() => root.render(createElement(GpxImportPanel)))
     const list = host.querySelector('[data-testid="gpx-import-list"]')!
-    expect(list.textContent).toMatch(/Unallocated.*Team 1.*Team 2.*SA1.*Team 0/)
+    expect(list.textContent).toMatch(/Team 0.*Team 1.*Team 2/)
+    expect(list.textContent).not.toContain('Unallocated')
     expect(source.areaFolders.list).not.toHaveBeenCalled()
     await click('gpx-area-open')
+    expect(host.querySelector('[data-testid="gpx-area-create"]')).toBeNull()
+    await selectAreaRoot('/tracks')
+    expect(list.textContent).toMatch(/Unallocated.*Team 1.*Team 2.*SA1.*Team 0/)
+    expect([...list.querySelectorAll('h4')].map(heading => heading.textContent)).toEqual(['Unallocated', 'Folder · SA1'])
     await click('gpx-area-list')
     expect(host.textContent).toContain('Some folders')
     const field = host.querySelector('[data-testid="gpx-area-name"]') as HTMLInputElement
@@ -89,6 +105,11 @@ describe('GPX operator action results [DON-274]', () => {
     expect(addWatchedDirectory).not.toHaveBeenCalled()
     await click('gpx-area-watch-SA2')
     expect(addWatchedDirectory).toHaveBeenCalledWith('/tracks/SA2')
+    act(() => { useGpxStore.setState({ watchedDirectories: ['/tracks/SA1'] }) })
+    expect(host.querySelector('[data-testid="gpx-area-create"]')).toBeNull()
+    expect(list.textContent).not.toContain('Unallocated')
+    act(() => { useGpxStore.setState({ watchedDirectories: ['/tracks/SA1', '/tracks'] }) })
+    expect(host.querySelector('[data-testid="gpx-area-create"]')).toBeNull()
   })
 
   it('does not watch a folder after switching away and back during its check [DON-536]', async () => {
@@ -100,6 +121,7 @@ describe('GPX operator action results [DON-274]', () => {
     useGpxStore.setState({ controller: { addWatchedDirectory } as unknown as GpxRuntimeController })
     act(() => root.render(createElement(GpxImportPanel)))
     await click('gpx-area-open')
+    await selectAreaRoot('/tracks')
     await click('gpx-area-list')
     await click('gpx-area-watch-SA1')
     act(() => {

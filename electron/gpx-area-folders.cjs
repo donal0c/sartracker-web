@@ -31,7 +31,7 @@ async function areaFolderOperation({ root, name, action, userDataPath, record })
   if ((!systemAlias && resolved !== root) || !(await fs.lstat(root)).isDirectory()
     || contains(profile, resolved) || contains(resolved, profile)
     || path.parse(resolved).root === resolved) {
-    throw new Error('Choose a separate GPX folder outside application storage, without a symbolic link.')
+    throw new Error('Choose a dedicated local GPX folder outside application storage. Drive roots, links and redirected paths such as mapped drives cannot be verified.')
   }
   if (action === 'list') {
     const names = []
@@ -53,7 +53,7 @@ async function areaFolderOperation({ root, name, action, userDataPath, record })
   const child = path.join(root, name)
   if (action === 'create') {
     // Pin the checked directory for creation on the team's Linux desktop.
-    const parent = await fs.open(resolved, 'r')
+    const parent = process.platform === 'win32' ? null : await fs.open(resolved, 'r')
     try {
       const base = process.platform === 'linux' ? '/proc/self/fd/' + parent.fd : resolved
       try {
@@ -61,26 +61,40 @@ async function areaFolderOperation({ root, name, action, userDataPath, record })
       } catch {
         throw new Error('The change record could not be saved. No folder was created. Check disk space and permissions.')
       }
-      if (await fs.realpath(base) !== resolved || await fs.realpath(root) !== resolved) {
-        throw new Error('The watched folder changed. Check its location before creating a folder.')
-      }
       try {
+        if (await fs.realpath(base) !== resolved || await fs.realpath(root) !== resolved) {
+          throw new Error('The watched folder changed. Check its location before creating a folder.')
+        }
         await fs.mkdir(path.join(base, name), { mode: 0o700 })
       } catch (error) {
-        await record('gpx_area_folder_failed')
-        if (error.code === 'EEXIST') throw new Error('That name is already in use. Refresh the list or choose another name.')
-        throw error
+        const reason = error.code === 'EEXIST'
+          ? 'That name is already in use. Refresh the list or choose another name.'
+          : 'Could not create the folder. Check the watched location, disk space and permissions.'
+        try {
+          await record('gpx_area_folder_failed')
+        } catch {
+          throw new Error(reason + ' The failure record could not be saved either.')
+        }
+        throw new Error(reason)
       }
       try {
-        await parent.sync()
+        // Windows cannot flush directories with fsync. Verify the actual child instead.
+        await parent?.sync()
+        await verifyAreaFolder(child, resolved, name)
         await record('gpx_area_folder_created')
+        return child
       } catch {
         throw new Error('The folder was created but could not be confirmed on disk or in the audit. Check it before continuing.')
       }
     } finally {
-      await parent.close()
+      await parent?.close()
     }
   }
+  return verifyAreaFolder(child, resolved, name)
+}
+
+/** Confirm the new or selected entry is the expected direct child, never a link. */
+async function verifyAreaFolder(child, resolved, name) {
   if (!(await fs.lstat(child)).isDirectory() || await fs.realpath(child) !== path.join(resolved, name)) {
     throw new Error('That folder changed or is a link. Refresh the list and check the folder.')
   }

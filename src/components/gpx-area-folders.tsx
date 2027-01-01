@@ -76,14 +76,19 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled, choos
     }
   }
 
+  const picker = (
+    <label className="block font-semibold">Area folders under
+      <select className={field + ' mt-1 w-full'} disabled={busy || disabled} value={root}
+        data-testid="gpx-area-root" onChange={event => chooseRoot(event.target.value)}>
+        <option value="">Choose a watched folder…</option>
+        {roots.map(path => <option key={path} value={path}>{folderName(path)} · {path}</option>)}
+      </select>
+    </label>
+  )
+  if (!root) return picker
   return (
     <div className="space-y-2 rounded-xl border border-stone-700 bg-stone-900/30 p-3 text-xs text-stone-100">
-      <label className="block font-semibold">Area folders under
-        <select className={field + ' mt-1 w-full'} disabled={busy || disabled} value={root}
-          onChange={event => chooseRoot(event.target.value)}>
-          {roots.map(path => <option key={path} value={path}>{folderName(path)} · {path}</option>)}
-        </select>
-      </label>
+      {picker}
       <p>Each folder needs its own watch. Stopping the parent watch leaves child watches running.</p>
       <button type="button" className={button} disabled={disabled || busy} data-testid="gpx-area-list"
         onClick={() => void run('list')}>{listing ? 'Refresh folders' : 'Find subfolders'}</button>

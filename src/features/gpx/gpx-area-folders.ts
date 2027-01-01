@@ -25,7 +25,7 @@ export function groupGpxPage(imports: readonly GpxTrackImport[], root: string | 
     entries.push(entry)
     groups.set(group, entries)
   }
-  return [...groups].flatMap(([group, entries]) => entries.map(entry => ({
-    entry, heading: group === '' ? 'Unallocated' : 'Folder · ' + group,
+  return [...groups].flatMap(([group, entries]) => entries.map((entry, index) => ({
+    entry, heading: index > 0 ? undefined : group === '' ? 'Unallocated' : 'Folder · ' + group,
   })))
 }
