@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GpxImportPanel } from '../../src/components/gpx-import-panel'
 import { describeGpxMapVisibility } from '../../src/features/gpx/gpx-map-visibility'
 import { useGpxStore } from '../../src/features/gpx/gpx-store'
-import type { GpxImportOperationResult, GpxRuntimeController } from '../../src/features/gpx/start-gpx-runtime'
+import { startGpxRuntime, type GpxImportOperationResult, type GpxRuntimeController } from '../../src/features/gpx/start-gpx-runtime'
 import { GPX_TRACKS_GROUP_NODE_ID, getGpxImportFeatureNodeId, getGpxImportLayerNodeId } from '../../src/features/layers/layer-catalog-ids'
 import { applyLayerCatalogPatches } from '../../src/features/layers/layer-catalog-patch'
 import { useLayerCatalogStore } from '../../src/features/layers/layer-catalog-store'
@@ -87,10 +87,11 @@ describe('GPX panel shows when tracks are hidden on the map [DON-319]', () => {
     vi.clearAllMocks()
     globalThis.IS_REACT_ACT_ENVIRONMENT = true
     host = document.createElement('div')
+    document.elementFromPoint = () => host.querySelector('[data-testid="gpx-import-status"]')
     document.body.append(host)
     root = createRoot(host)
-    useGpxStore.setState({ activeMissionId: 'mission-a', imports: [track('a'), track('b')],
-      mapImports: [track('a'), track('b')], mapImportTotal: 2, mapCoverageNotice: null, outings: [], watchedDirectories: [],
+    useGpxStore.setState({ activeMissionId: 'mission-a', imports: [track('a'), track('b')], actionResults: [],
+      mapImports: [track('a'), track('b')], mapImportTotal: 2, mapCountScope: 'mission', mapCoverageNotice: null, outings: [], watchedDirectories: [],
       importIssues: [], importPageNumber: 1, hasMoreImports: false, loadingMoreImports: false,
       hasMoreImportIssues: false, importing: false, loading: false, error: null, controller: null })
     openMission('mission-a')
@@ -107,6 +108,71 @@ describe('GPX panel shows when tracks are hidden on the map [DON-319]', () => {
   const text = (testId: string) => host.querySelector(`[data-testid="${testId}"]`)?.textContent ?? ''
   const button = (testId: string) => host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!
   const layersGroup = () => findCatalogNode(useLayerCatalogStore.getState().root, GPX_TRACKS_GROUP_NODE_ID)?.isVisible
+
+  it('does not claim a new or revised track is drawn while the map read waits or fails [DON-533]', async () => {
+    await catalog.setNodeVisibility(GPX_TRACKS_GROUP_NODE_ID, true)
+    const original = { ...track('a'), revision_sequence: 1 }
+    const changed = [{ ...original, revision_sequence: 2 }, { ...track('c'), revision_sequence: 1 }]
+    let rejectRead!: (error: Error) => void
+    let readStarted!: () => void
+    const pending = new Promise<void>(resolve => { readStarted = resolve })
+    const listGpxMapProjectionPage = vi.fn()
+      .mockResolvedValueOnce({ entries: [original], nextCursor: null, totalActive: 1, truncated: false })
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectRead = reject; readStarted() }))
+      .mockRejectedValueOnce(new Error('Still busy'))
+      .mockResolvedValue({ entries: changed, nextCursor: null, totalActive: 2, truncated: false })
+    const runtime = await startGpxRuntime({
+      gpxStore: {
+        listGpxImports: vi.fn().mockResolvedValueOnce([original]).mockResolvedValue(changed),
+        listGpxMapProjectionPage, upsertGpxImport: vi.fn(), deleteGpxImport: vi.fn(),
+        importGpxEvidencePaths: vi.fn().mockResolvedValue({ imports: changed, failures: [], dispatchDurationMs: 1 }),
+      },
+      applyRuntime: useGpxStore.getState().applyRuntime,
+    })
+    await runtime.refreshMission('mission-a')
+    useGpxStore.getState().applyController(runtime)
+    act(() => root.render(createElement(GpxImportPanel)))
+    expect(text('gpx-map-visibility-a')).toBe('On map')
+    let result!: Promise<GpxImportOperationResult>
+    await act(async () => { result = runtime.importPaths(changed.map(row => row.source_path)); await pending })
+    for (const id of ['a','c']) expect(text(`gpx-map-visibility-${id}`)).toContain('Checking map')
+    await act(async () => { rejectRead(new Error('Busy')); await result })
+    expect(text('gpx-map-visibility-a')).toContain('different version')
+    expect(text('gpx-map-visibility-c')).toContain('Not drawn')
+    expect(button('gpx-rescan-watches').textContent).toBe('Retry GPX map')
+    await act(async () => { button('gpx-rescan-watches').click() })
+    expect(text('gpx-import-status')).toContain('Map not refreshed')
+    expect(text('gpx-map-visibility-c')).toContain('Not drawn')
+    await act(async () => { button('gpx-rescan-watches').click() })
+    expect(text('gpx-import-status')).toContain('GPX map refreshed')
+    for (const id of ['a','c']) expect(text(`gpx-map-visibility-${id}`)).toBe('On map')
+  })
+
+  it('allows showing only a verified unchanged hidden track when the rest of the map is stale [DON-533]', async () => {
+    const known = { ...track('a'), revision_sequence: 2, content_sha256: 'a'.repeat(64) }
+    const unknown = { ...track('b'), revision_sequence: 2 }
+    useGpxStore.setState({ imports: [known,unknown], mapImports: [known,unknown], mapCountScope: 'stale' })
+    act(() => root.render(createElement(GpxImportPanel)))
+    expect(button('gpx-show-on-map-b')).toBeNull()
+    expect(button('gpx-show-on-map-a')?.disabled).toBe(false)
+    await act(async () => { button('gpx-show-on-map-a').click() })
+    expect(text('gpx-map-visibility-a')).toBe('On map')
+    expect(text('gpx-import-summary')).toContain('out of date')
+  })
+
+  it('distinguishes a final page of 20 from all 45 active tracks and avoids stale totals [DON-533]', () => {
+    const tracks = Array.from({ length: 45 }, (_, i) => track(String(i)))
+    useGpxStore.setState({ imports: tracks.slice(25), mapImports: tracks, mapImportTotal: 45,
+      importPageNumber: 2, mapCountScope: 'mission' })
+    act(() => root.render(createElement(GpxImportPanel)))
+    expect(text('gpx-import-summary')).toContain('45 active tracks · 0 on map, 45 hidden in Layers')
+    expect(text('gpx-import-summary')).toContain('Page 2 · 20 tracks on this page')
+    act(() => useGpxStore.setState({ mapCountScope: 'stale' }))
+    expect(text('gpx-import-summary')).toContain('Map counts out of date')
+    expect(text('gpx-import-summary')).not.toContain('45 active')
+    act(() => useGpxStore.setState({ mapCountScope: 'page', mapImports: tracks.slice(25), mapImportTotal: 20 }))
+    expect(text('gpx-import-summary')).not.toContain('20 active')
+  })
 
   it('shows a restore refusal and refreshes the list without opening a file [DON-323]', async () => {
     const row = { ...track('c'), retired_at: '2026-10-01T10:00:00Z', revision_sequence: 1 }
@@ -487,6 +553,20 @@ describe('GPX panel shows when tracks are hidden on the map [DON-319]', () => {
     expect(catalog.patchMetadata).not.toHaveBeenCalled()
     expect(layersGroup()).toBe(false)
     expect(text('gpx-visibility-error')).toBe('')
+  })
+
+  it('does not re-enable a hidden duplicate even if its timestamp is in the future [DON-533]', async () => {
+    catalog.patchMetadata.mockClear()
+    source.chooseFilePaths.mockResolvedValue(['/tracks/copy.gpx'])
+    const importPaths = vi.fn().mockResolvedValue({
+      outcome: 'imported', imports: [{ ...track('a'), duplicate: true, imported_at: '2099-01-01T10:00:00Z' }],
+    })
+    useGpxStore.setState({ controller: { importPaths } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await act(async () => { button('gpx-import-files').click() })
+    expect(text('gpx-import-status')).toContain('1 duplicate')
+    expect(catalog.patchMetadata).not.toHaveBeenCalled()
+    expect(layersGroup()).toBe(false)
   })
 
   it('never re-shows a track hidden just after it was imported', async () => {

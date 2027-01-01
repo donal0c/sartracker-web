@@ -23,7 +23,7 @@ import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../lib/desktop-runtime'
 import { ColorPaletteInput } from './color-palette-input'
 import { RetiredGpxTracks } from './retired-gpx-tracks'
-import { describeGpxMapVisibility, type GpxMapVisibility } from '../features/gpx/gpx-map-visibility'
+import { describeGpxMapVisibility, gpxProjectionWarning, type GpxMapVisibility } from '../features/gpx/gpx-map-visibility'
 import { revealGpxImportOnMap, revealNewGpxImportsOnMap } from '../features/gpx/gpx-map-reveal'
 import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
 import { useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
@@ -42,8 +42,10 @@ export function GpxImportPanel() {
   const imports = useGpxStore((state) => state.imports)
   const mapImports = useGpxStore((state) => state.mapImports)
   const mapImportTotal = useGpxStore((state) => state.mapImportTotal)
+  const mapCountScope = useGpxStore((state) => state.mapCountScope)
   const outings = useGpxStore((state) => state.outings)
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
+  const retryMapOnly = watchedDirectories.length === 0 && mapCountScope === 'stale'
   const watchNotice = useGpxStore((state) => state.watchNotice)
   const gpxGroupVisibility = useLayerVisibilityStore((state) => state.groupVisibility)
   const hiddenGpxImportIds = useLayerVisibilityStore((state) => state.hiddenGpxImportIds)
@@ -72,12 +74,7 @@ export function GpxImportPanel() {
   const [assignmentActor, setAssignmentActor] = useState('')
   const actorTooLong = describeSavedTextOverLimit('Coordinator name', assignmentActor, SAVED_NAME_LIMIT)
 
-  // Listed tracks the map projection could not draw; only marked once the map knows it is short.
-  const notDrawnIds = useMemo(() => {
-    if (mapImportTotal <= mapImports.length) return new Set<string>()
-    const drawn = new Set(mapImports.map((entry) => entry.id))
-    return new Set(imports.filter((entry) => !drawn.has(entry.id)).map((entry) => entry.id))
-  }, [imports, mapImportTotal, mapImports])
+  const mapById = useMemo(() => new Map(mapImports.map(entry => [entry.id, entry])), [mapImports])
 
   const desktopAvailable = isTauriRuntimeAvailable() || isElectronRuntimeAvailable()
   const canImport = controller !== null && desktopAvailable && !loading && !importing
@@ -90,10 +87,17 @@ export function GpxImportPanel() {
         describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds) === 'on_map').length
       const hidden = mapImports.length - onMap
       const notDrawn = Math.max(0, mapImportTotal - mapImports.length)
-      const paging = hasMoreImports || importPageNumber > 1 ? ` · page ${importPageNumber}` : ''
-      return `${imports.length}${hasMoreImports ? '+' : ''} listed · ${onMap} on map${hidden > 0 ? `, ${hidden} hidden in Layers` : ''}${notDrawn > 0 ? `, ${notDrawn} not drawn` : ''}${paging} · ${watchedDirectories.length} watched`
+      const paged = hasMoreImports || importPageNumber > 1
+      const page = `Page ${importPageNumber} · ${imports.length} track${imports.length === 1 ? '' : 's'} on this page`
+      const watched = `${watchedDirectories.length} watched`
+      if (mapCountScope === 'pending') return `${page} · Checking map counts · ${watched}`
+      if (mapCountScope === 'stale') return `${page} · Map counts out of date · ${watched}`
+      const total = mapCountScope === 'mission' && (paged || mapImportTotal !== imports.length)
+        ? `${mapImportTotal} active track${mapImportTotal === 1 ? '' : 's'}`
+        : paged ? 'This page' : `${imports.length} listed`
+      return `${total} · ${onMap} on map${hidden > 0 ? `, ${hidden} hidden in Layers` : ''}${notDrawn > 0 ? `, ${notDrawn} not drawn` : ''}${paged ? ` · ${page}` : ''} · ${watched}`
     },
-    [gpxGroupVisibility, hasMoreImports, hiddenGpxImportIds, importPageNumber, imports.length, mapImportTotal, mapImports, watchedDirectories.length],
+    [gpxGroupVisibility, hasMoreImports, hiddenGpxImportIds, importPageNumber, imports.length, mapCountScope, mapImportTotal, mapImports, watchedDirectories.length],
   )
 
   return (
@@ -134,8 +138,8 @@ export function GpxImportPanel() {
           testId="gpx-watch-folder"
         />
         <ActionButton
-          disabled={controller === null || importing || watchedDirectories.length === 0}
-          label="Rescan Watches"
+          disabled={controller === null || importing || (!retryMapOnly && watchedDirectories.length === 0)}
+          label={retryMapOnly ? 'Retry GPX map' : 'Rescan Watches'}
           onClick={() => void handleRescan()}
           testId="gpx-rescan-watches"
         />
@@ -292,9 +296,9 @@ export function GpxImportPanel() {
             actionLabel: 'Retire',
             onAction: () => void handleDeleteImport(entry),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
-            notDrawn: notDrawnIds.has(entry.id),
-            positionGap: hasGpxPositionGap(entry) || mapImports.some(track => track.id === entry.id && hasGpxPositionGap(track)),
-            unverified: mapImports.some(track => track.id === entry.id && track.positionUnverified),
+            mapWarning: gpxProjectionWarning(entry, mapById.get(entry.id), mapCountScope),
+            positionGap: hasGpxPositionGap(entry) || hasGpxPositionGap(mapById.get(entry.id) ?? {}),
+            unverified: mapById.get(entry.id)?.positionUnverified === true,
             onShowOnMap: () => revealGpxImportOnMap(entry.id, entry.mission_id),
             showOnMapDisabled: visibilitySaving || !catalogAvailable || entry.mission_id !== openMissionId,
           }))}
@@ -307,7 +311,7 @@ export function GpxImportPanel() {
             data-testid="gpx-import-pagination"
           >
             <p className="text-xs font-semibold text-amber-100">
-              Showing bounded GPX page {importPageNumber} ({imports.length} track{imports.length === 1 ? '' : 's'}).
+              Page {importPageNumber} · {imports.length} track{imports.length === 1 ? '' : 's'} on this page.
               {hasMoreImports ? ' More imported evidence is available.' : ' This is the final page.'}
             </p>
             <div className="mt-2 flex gap-2">
@@ -435,9 +439,14 @@ export function GpxImportPanel() {
         const registered = revealNewGpxImportsOnMap({ ...result, imports }, startedAt, missionAtRequest)
         for (const id of registered) offered.add(id)
       }
-      const result = await controller.rescanWatchedDirectories(reveal)
+      const result = await controller.rescanWatchedDirectories(reveal, 'manual')
       reveal(result)
-      recordGpxActionResult(request, describeImportResult(result, 'Rescan'))
+      const receipt = describeImportResult(result, 'Rescan')
+      const prefix = retryMapOnly && result.outcome === 'empty' ? '' : receipt.message + ' '
+      recordGpxActionResult(request, result.mapRetry === 'failed'
+        ? problem(prefix + 'Map not refreshed. Check the map warning and retry.')
+        : result.mapRetry === 'pending' ? problem(prefix + 'Map refresh still pending.')
+        : retryMapOnly && result.mapRetry === 'refreshed' ? done('GPX map refreshed.') : receipt)
     } catch (error) {
       recordGpxActionResult(request, problem(`Rescan failed: ${toErrorMessage(error)}`))
     }
@@ -559,19 +568,36 @@ function problem(message: string): GpxActionOutcome {
 
 /** Gives an import result its words and tone; anything left out or not run is a problem, never a success. */
 function describeImportResult(result: GpxImportOperationResult, context: string): GpxActionOutcome {
+  const skipped = [
+    result.unchangedCount && `${result.unchangedCount} unchanged`,
+    result.retiredCount && `${result.retiredCount} retired`,
+  ].filter(Boolean)
+  const message = describeImportOutcome(result, context) + (skipped.length ? ` Skipped ${skipped.join(', ')}.` : '')
+    + (result.retiredIssueCount
+      ? ` ${result.retiredIssueCount} retired file${result.retiredIssueCount === 1 ? ' is' : 's are'} still changed or unreadable. Check retained import issues.`
+      : '')
   if (result.outcome === 'imported' && result.imports.some(hasGpxPositionGap)) {
-    return problem(`${describeImportOutcome(result, context)} GPX gaps. Points with no fix or invalid coordinates were excluded. Check the original tracks.`)
+    return problem(`${message} GPX gaps. Points with no fix or invalid coordinates were excluded. Check the original tracks.`)
   }
-  const succeeded = result.outcome === 'empty'
-    || (result.outcome === 'imported' && (result.failures?.length ?? 0) === 0)
-  return (succeeded ? done : problem)(describeImportOutcome(result, context))
+  const succeeded = !result.retiredIssueCount && (result.outcome === 'empty'
+    || (result.outcome === 'imported' && (result.failures?.length ?? 0) === 0))
+  return (succeeded ? done : problem)(message)
 }
 
 /** Produces an operator-facing sentence for each explicit import outcome. */
 function describeImportOutcome(result: GpxImportOperationResult, context: string): string {
   switch (result.outcome) {
     case 'imported': {
+      const tracks = new Set(result.imports.map(entry => entry.id)).size
+      const duplicates = result.imports.filter(entry => entry.duplicate).length
+      const restored = result.imports.filter(entry => entry.restored).length
+      const details = [
+        (result.imports.length > 1 || duplicates) && `${tracks} distinct track${tracks === 1 ? '' : 's'}`,
+        duplicates && `${duplicates} duplicate${duplicates === 1 ? '' : 's'}`,
+        restored && `${restored} restored from retired tracks`,
+      ].filter(Boolean)
       const imported = `${result.imports.length} GPX file${result.imports.length === 1 ? '' : 's'}`
+        + (details.length ? ` (${details.join(', ')})` : '')
       const failureSuffix = result.failures === undefined || result.failures.length === 0
         ? ''
         : ` ${result.failures.length} file${result.failures.length === 1 ? '' : 's'} failed: ${nameFailures(result.failures)}`
@@ -644,8 +670,7 @@ function PanelList(props: {
     readonly actionLabel: string
     readonly onAction: () => void
     readonly mapVisibility?: GpxMapVisibility
-    /** The map could not draw this track; the map notice says why [DON-350]. */
-    readonly notDrawn?: boolean
+    readonly mapWarning?: string | null
     readonly positionGap?: boolean
     readonly unverified?: boolean
     readonly onShowOnMap?: () => void
@@ -685,8 +710,8 @@ function PanelList(props: {
               </div>
               {item.mapVisibility !== undefined ? (
                 <div className="flex items-center justify-between gap-3 text-[11px]" data-testid={`gpx-map-visibility-${item.id}`}>
-                  {item.notDrawn === true ? (
-                    <span className="font-semibold text-amber-200">Not drawn on map (see the notice on the map)</span>
+                  {item.mapWarning ? (
+                    <span className="font-semibold text-amber-200">{item.mapWarning}</span>
                   ) : item.mapVisibility === 'on_map' ? (
                     <span className="text-stone-300">On map</span>
                   ) : (

@@ -200,6 +200,42 @@ describe('GPX operator action results [DON-274]', () => {
     expect(refusals()).toEqual(['The colour of Current was not changed. Moved.'])
   })
 
+  it('keeps already-reported retired file problems visible on repeated scans [DON-533]', async () => {
+    const rescanWatchedDirectories = vi.fn()
+      .mockResolvedValueOnce({ outcome: 'empty', imports: [], retiredIssueCount: 1 })
+      .mockResolvedValueOnce({ outcome: 'imported', imports: [{id: 'ok'}], retiredIssueCount: 2 })
+      .mockResolvedValueOnce({ outcome: 'empty', imports: [], retiredCount: 1 })
+    useGpxStore.setState({ controller: { rescanWatchedDirectories } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    for (const count of [1, 2]) {
+      await click('gpx-rescan-watches')
+      expect(statusLine()?.getAttribute('role')).toBe('alert')
+      expect(status()).toContain(`${count} retired`)
+      expect(status()).toContain('changed or unreadable')
+    }
+    await click('gpx-rescan-watches')
+    expect(statusLine()?.getAttribute('role')).toBe('status')
+    expect(status()).toContain('Skipped 1 retired')
+  })
+
+  it('separates duplicate files, skips and failures from the track count [DON-533]', async () => {
+    const rescanWatchedDirectories = vi.fn().mockResolvedValue({
+      outcome: 'imported', imports: [{ id: 'a' }, { id: 'a', duplicate: true }, { id: 'b', restored: true }],
+      unchangedCount: 4, retiredCount: 1, failures: [{ fileName: 'bad.gpx', reason: 'Unreadable.' }],
+    })
+    useGpxStore.setState({ controller: { rescanWatchedDirectories } as unknown as GpxRuntimeController,
+      watchedDirectories: ['/tracks'] })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-rescan-watches')
+    expect(status()).toContain('3 GPX files')
+    expect(status()).toContain('2 distinct tracks')
+    expect(status()).toContain('1 duplicate')
+    expect(status()).toContain('1 restored')
+    expect(status()).toContain('4 unchanged')
+    expect(status()).toContain('1 retired')
+    expect(status()).toContain('1 file failed: bad.gpx')
+  })
+
   it('shows a failed import as an alert and a clean one as success [DON-473]', async () => {
     source.chooseFilePaths.mockResolvedValue(['/tracks/a.gpx'])
     const importPaths = vi.fn()

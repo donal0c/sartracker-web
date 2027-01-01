@@ -1046,6 +1046,35 @@ describe('browser harness store', () => {
     expect(readBrowserHarnessState().openedPaths).toEqual(['/tmp/review-archive.zip'])
   })
 
+  it('marks a same-content file as a duplicate only on its receipt [DON-533]', async () => {
+    const store = getBrowserHarnessStore()
+    const mission = await store.createMission({ name: 'GPX duplicate' })
+    const input = {
+      mission_id: mission.id, source_path: '/ridge.gpx', file_name: 'ridge.gpx', display_name: 'Ridge',
+      geometry_json: '{"type":"MultiLineString","coordinates":[[[-9,52],[-9,53]]]}',
+      content_sha256: 'a'.repeat(64),
+    }
+    const first = await store.upsertGpxImport(input)
+    const receipt = await store.upsertGpxImport({ ...input, source_path: '/copy.gpx', file_name: 'copy.gpx' })
+    expect(receipt).toMatchObject({ id: first.id, duplicate: true })
+    const page = await store.listGpxImportPage({ missionId: mission.id, limit: 25 })
+    expect(page.entries).toHaveLength(1)
+    expect(page.entries[0]).not.toHaveProperty('duplicate')
+  })
+
+  it('keeps the saved GPX colour when a replacement comes from outside the listed page [DON-533]', async () => {
+    const store = getBrowserHarnessStore()
+    const mission = await store.createMission({ name: 'GPX colours' })
+    const input = {
+      mission_id: mission.id, source_path: '/ridge.gpx', file_name: 'ridge.gpx', display_name: 'Ridge',
+      geometry_json: '{"type":"MultiLineString","coordinates":[[[-9,52],[-9,53]]]}',
+    }
+    await store.upsertGpxImport({ ...input, content_sha256: 'a'.repeat(64), metadata_json: '{"color":"#123456"}' })
+    const changed = await store.upsertGpxImport({ ...input, content_sha256: 'b'.repeat(64),
+      metadata_json: '{"color":"#FF0000","positionGapCount":1}' })
+    expect(JSON.parse(changed.metadata_json!)).toEqual({ color: '#123456', positionGapCount: 1 })
+  })
+
   it('reports the gaps from the selected GPX revision after a replacement [DON-527]', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-09-10T12:00:00Z'))

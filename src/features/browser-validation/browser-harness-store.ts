@@ -96,6 +96,7 @@ import {
 import { evaluateParticipantBackfill, indexSelectionMembership } from '../../../shared/participant-backfill-completeness.mjs'
 import { recordBrowserHistoryReceipts, type BrowserHistoryReceipt } from './browser-history-receipts'
 import { hasGpxPositionGap } from '../gpx/read-gpx-map-projection'
+import { getGpxImportColor, writeGpxImportColorMetadata } from '../gpx/gpx-style'
 
 const MAX_SEARCH_OPERATION_ID_LENGTH = 200
 const MAX_SEARCH_OPERATION_LINK_COUNT = 200
@@ -2643,7 +2644,8 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
             throw new Error('The same retained GPX bytes cannot change evidence fields; parsed points differ from the retained revision.')
           }
         }
-        return existingImport
+        // A receipt flag only. Never persist it in the track or its revision.
+        return { ...existingImport, duplicate: true }
       }
       const now = new Date().toISOString()
       const revisionSequence = existingImport === null
@@ -2656,7 +2658,9 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         file_name: input.file_name,
         display_name: input.display_name,
         geometry_json: input.geometry_json,
-        metadata_json: input.metadata_json ?? null,
+        // The renderer may be looking at another page. Only the store knows whether the file is new.
+        metadata_json: existingImport === null ? input.metadata_json ?? null
+          : writeGpxImportColorMetadata(input.metadata_json ?? null, getGpxImportColor(existingImport.metadata_json)),
         content_sha256: input.content_sha256 ?? existingImport?.content_sha256 ?? null,
         source_bytes_base64: input.source_bytes_base64 ?? existingImport?.source_bytes_base64 ?? null,
         timing_class: input.timing_class ?? existingImport?.timing_class ?? 'undated',

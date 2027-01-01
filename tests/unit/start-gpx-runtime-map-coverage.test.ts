@@ -100,6 +100,7 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     expect(runtime.mapImports.map((entry) => entry.id)).toEqual(thirty.map((entry) => entry.id))
     expect(runtime.mapImportTotal).toBe(30)
     expect(runtime.mapCoverageNotice).toBeNull()
+    expect(runtime.mapCountScope).toBe('mission')
   })
 
   it('a map read still in flight does not put back a colour the operator just saved [DON-350] [review]', async () => {
@@ -204,6 +205,7 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     const runtime = lastRuntime(applyRuntime)
     expect(runtime.mapImports).toHaveLength(3)
     expect(runtime.mapCoverageNotice).toMatch(/not refreshed[\s\S]*Reason: database busy\./u)
+    expect(runtime.mapCountScope).toBe('stale')
     // The operational warning leads, so the two-line map notice shows it; the technical reason follows [DON-369].
     expect(runtime.mapCoverageNotice).toMatch(
       /^GPX map not refreshed: it still shows the 3 tracks from the last successful read; newer imports may be missing\./u,
@@ -211,6 +213,52 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     expect(runtime.mapCoverageNotice?.indexOf('database busy')).toBeGreaterThan(
       runtime.mapCoverageNotice?.indexOf('newer imports may be missing') ?? Number.POSITIVE_INFINITY,
     )
+  })
+
+  it('discards a delayed manual map recovery after switching away and back [DON-533]', async () => {
+    const applyRuntime = vi.fn()
+    let finish!: () => void
+    const store = pagedStore(thirty.slice(0, 1))
+    store.listGpxMapProjectionPage.mockRejectedValueOnce(new Error('Busy'))
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ entries: [], undrawn: [], totalActive: 0, truncated: false, nextCursor: null })
+      }))
+    const runtime = await startGpxRuntime({ gpxStore: store, applyRuntime })
+    await runtime.refreshMission('mission-1')
+    const retry = runtime.rescanWatchedDirectories(undefined, 'manual')
+    expect(lastRuntime(applyRuntime).mapCountScope).toBe('pending')
+    await runtime.refreshMission(null)
+    await runtime.refreshMission('mission-1')
+    finish()
+    expect((await retry).outcome).toBe('stale')
+    expect(lastRuntime(applyRuntime)).toMatchObject({ mapCountScope: 'mission', mapImportTotal: 1 })
+  })
+
+  it('only a manual rescan retries a stale map when no watched files changed [DON-533]', async () => {
+    const applyRuntime = vi.fn()
+    const files = thirty.map(row => row.source_path)
+    const importGpxEvidencePaths = vi.fn().mockResolvedValue({
+      imports: [], failures: [], unchanged: files, dispatchDurationMs: 1,
+    })
+    const store = pagedStore(thirty, { importGpxEvidencePaths })
+    store.listGpxMapProjectionPage.mockRejectedValueOnce(new Error('Busy'))
+    const controller = await startGpxRuntime({
+      gpxStore: store,
+      watchSource: { listDirectoryFiles: vi.fn(), listDirectoryPaths: vi.fn().mockResolvedValue(files) },
+      applyRuntime,
+    })
+    await controller.refreshMission('mission-1')
+    await controller.loadNextImports()
+    await controller.addWatchedDirectory('/watch')
+    await controller.rescanWatchedDirectories()
+    expect(store.listGpxMapProjectionPage).toHaveBeenCalledTimes(1)
+    expect(lastRuntime(applyRuntime).mapCountScope).toBe('stale')
+    await controller.rescanWatchedDirectories(undefined, 'manual')
+    expect(lastRuntime(applyRuntime)).toMatchObject({ mapCountScope: 'mission', mapImportTotal: 30, importPageNumber: 2 })
+    expect(store.listGpxMapProjectionPage).toHaveBeenCalledTimes(3)
+    await controller.rescanWatchedDirectories(undefined, 'manual')
+    expect(store.listGpxMapProjectionPage).toHaveBeenCalledTimes(3)
+    expect(store.listGpxImportPage).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the operator on list page 2 when a rescan finds only unchanged files [M-37]', async () => {
@@ -229,8 +277,8 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     await controller.loadNextImports()
     expect(lastRuntime(applyRuntime).importPageNumber).toBe(2)
     await controller.addWatchedDirectory('/watch')
-    await controller.rescanWatchedDirectories()
-    await controller.rescanWatchedDirectories()
+    expect(await controller.rescanWatchedDirectories()).toMatchObject({ unchangedCount: 30 })
+    expect(await controller.rescanWatchedDirectories()).toMatchObject({ unchangedCount: 30 })
 
     const runtime = lastRuntime(applyRuntime)
     expect(runtime.importPageNumber).toBe(2)

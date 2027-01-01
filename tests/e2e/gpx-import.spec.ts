@@ -482,13 +482,14 @@ test.describe('M22 GPX import parity', () => {
     )
   })
 
-  test('pages imported GPX projections without accumulating renderer evidence [DON-274]', async ({
+  test('pages imported GPX projections without accumulating renderer evidence [DON-274] [DON-533]', async ({
     page,
-  }) => {
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1180, height: 760 })
     await page.evaluate(async () => {
       const harness = window.__SARTRACKER_BROWSER_HARNESS__
       if (harness === undefined) throw new Error('Browser harness API unavailable.')
-      await harness.importGpxFiles(Array.from({ length: 26 }, (_, index) => {
+      await harness.importGpxFiles(Array.from({ length: 45 }, (_, index) => {
         const suffix = String(index).padStart(2, '0')
         return {
           sourcePath: `/tracks/paged-${suffix}.gpx`,
@@ -503,12 +504,21 @@ test.describe('M22 GPX import parity', () => {
     )
     await expect(page.getByTestId('gpx-import-list')).toContainText('paged-00')
     await expect(page.getByTestId('gpx-import-list')).not.toContainText('paged-25')
+    const summary = page.getByTestId('gpx-import-summary')
+    await expect(summary).toContainText('45 active tracks')
+    await expect(summary).toContainText('Page 1 · 25 tracks on this page')
+    await expect(page.locator('[data-testid^="gpx-import-color-"][data-testid$="-hex"]').first()).toHaveValue('#FF0000')
 
     await page.getByTestId('gpx-import-next-page').click()
 
     await expect(page.getByTestId('gpx-import-pagination')).toContainText('This is the final page')
     await expect(page.getByTestId('gpx-import-list')).toContainText('paged-25')
     await expect(page.getByTestId('gpx-import-list')).not.toContainText('paged-00')
+    await expect(summary).toContainText('45 active tracks')
+    await expect(summary).toContainText('Page 2 · 20 tracks on this page')
+    await expect(page.getByTestId('gpx-import-list')).toContainText('paged-44')
+    await summary.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('gpx-counts-1180.png') })
 
     await page.getByTestId('gpx-import-first-page').click()
     await expect(page.getByTestId('gpx-import-list')).toContainText('paged-00')

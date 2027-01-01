@@ -43,7 +43,7 @@ export function revealNewGpxImportsOnMap(
 ): readonly string[] {
   if (missionId === null || readOpenMissionId() !== missionId || result.outcome === 'stale') return []
   const newIds = new Set(result.imports.flatMap((entry) =>
-    entry.imported_at !== undefined && entry.imported_at >= startedAt
+    !entry.duplicate && entry.imported_at !== undefined && entry.imported_at >= startedAt
       ? [entry.id]
       : [],
   ))
