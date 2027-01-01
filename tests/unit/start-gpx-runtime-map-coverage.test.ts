@@ -100,6 +100,7 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     expect(runtime.mapImports.map((entry) => entry.id)).toEqual(thirty.map((entry) => entry.id))
     expect(runtime.mapImportTotal).toBe(30)
     expect(runtime.mapCoverageNotice).toBeNull()
+    expect(runtime.mapCountScope).toBe('mission')
   })
 
   it('a map read still in flight does not put back a colour the operator just saved [DON-350] [review]', async () => {
@@ -204,6 +205,7 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     const runtime = lastRuntime(applyRuntime)
     expect(runtime.mapImports).toHaveLength(3)
     expect(runtime.mapCoverageNotice).toMatch(/not refreshed[\s\S]*Reason: database busy\./u)
+    expect(runtime.mapCountScope).toBe('stale')
     // The operational warning leads, so the two-line map notice shows it; the technical reason follows [DON-369].
     expect(runtime.mapCoverageNotice).toMatch(
       /^GPX map not refreshed: it still shows the 3 tracks from the last successful read; newer imports may be missing\./u,
@@ -229,8 +231,8 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     await controller.loadNextImports()
     expect(lastRuntime(applyRuntime).importPageNumber).toBe(2)
     await controller.addWatchedDirectory('/watch')
-    await controller.rescanWatchedDirectories()
-    await controller.rescanWatchedDirectories()
+    expect(await controller.rescanWatchedDirectories()).toMatchObject({ unchangedCount: 30 })
+    expect(await controller.rescanWatchedDirectories()).toMatchObject({ unchangedCount: 30 })
 
     const runtime = lastRuntime(applyRuntime)
     expect(runtime.importPageNumber).toBe(2)

@@ -3933,13 +3933,13 @@ function createElectronMissionStore(options) {
     const requestedPaths = candidate.paths.map((entry) => normalizeGpxSourcePathIdentity(entry.trim()))
     const selection = candidate.skipRetiredSources === true
       ? await selectWatchedGpxPathsToImport(db, missionId, requestedPaths, watchedGpxFingerprints)
-      : { selected: requestedPaths, unchanged: [] }
+      : { selected: requestedPaths, unchanged: [], retiredCount: 0 }
     const paths = selection.selected
     // Unchanged files are reported apart from imports, so a rescan never looks
     // like new evidence to the renderer [DON-350] [M-37].
-    const unchanged = selection.unchanged
+    const { unchanged, retiredCount } = selection
     if (paths.length === 0) {
-      return { imports: [], failures: [], unchanged, dispatchDurationMs: 0 }
+      return { imports: [], failures: [], unchanged, retiredCount, dispatchDurationMs: 0 }
     }
     assertGpxImportAdmissionOpen()
     if (gpxImportQueueFault !== null) throw gpxImportQueueFault
@@ -3983,7 +3983,7 @@ function createElectronMissionStore(options) {
     entry.quiesced = Promise.allSettled([entry.completion, entry.workerExited])
     activeGpxEvidenceImports.add(entry)
     entry.quiesced.finally(() => activeGpxEvidenceImports.delete(entry))
-    const reported = Promise.resolve(result).then((value) => ({ ...value, unchanged }))
+    const reported = Promise.resolve(result).then((value) => ({ ...value, unchanged, retiredCount }))
     Object.defineProperty(reported, 'workerExited', { value: entry.workerExited })
     return reported
   }
@@ -12416,7 +12416,7 @@ function upsertGpxEvidence(db, input, publicationReceipt = null) {
         }
       })
       transaction.immediate()
-      return readPublishedGpxImport(db, contentMatch.id, separation)
+      return { ...readPublishedGpxImport(db, contentMatch.id, separation), duplicate: true }
     }
   }
 
@@ -12435,7 +12435,7 @@ function upsertGpxEvidence(db, input, publicationReceipt = null) {
     restoreRetainedGpx(db, existing, {
       sourcePath: input.source_path, fileName: input.file_name, hash: normalizedHash, publicationReceipt,
     })
-    return getById(db, 'gpx_track_imports', existing.id, 'GPX import')
+    return { ...getById(db, 'gpx_track_imports', existing.id, 'GPX import'), restored: true }
   }
   const revisionSequence = existing === undefined
     ? 1
@@ -12448,7 +12448,7 @@ function upsertGpxEvidence(db, input, publicationReceipt = null) {
     file_name: input.file_name,
     display_name: restoredPresentation?.display_name ?? input.display_name,
     geometry_json: displayGeometryJson,
-    metadata_json: restoredPresentation?.metadata_json ?? input.metadata_json ?? null,
+    metadata_json: restoredPresentation?.metadata_json ?? importMetadataWithColour(existing, input),
     content_sha256: normalizedHash ?? existing?.content_sha256 ?? null,
     source_bytes_base64: input.source_bytes_base64 ?? existing?.source_bytes_base64 ?? null,
     timing_class: normalizeGpxTimingClass(input.timing_class ?? existing?.timing_class ?? 'undated'),
@@ -12491,6 +12491,7 @@ function upsertGpxEvidence(db, input, publicationReceipt = null) {
       if (current === undefined || current.mission_id !== missionId
         || current.import_state !== 'complete'
         || current.retired_at !== existing.retired_at
+        || current.metadata_json !== existing.metadata_json
         || Number(current.revision_sequence) !== Number(existing.revision_sequence)
         || current.content_sha256 !== existing.content_sha256) {
         throw new Error('GPX evidence changed while its new revision was being saved; retry the import.')
@@ -12571,7 +12572,9 @@ function upsertGpxEvidence(db, input, publicationReceipt = null) {
     }
   })
   transaction.immediate()
-  return readPublishedGpxImport(db, id, separation)
+  const published = readPublishedGpxImport(db, id, separation)
+  if (restoring) return { ...published, restored: true }
+  return shouldRecordRevision ? published : { ...published, duplicate: true }
 }
 
 /** Refuses same-byte retries whose evidence projection or parsed rows disagree. */
@@ -12687,7 +12690,7 @@ async function upsertGpxEvidenceChunked(db, input, chunkSize = 25, publicationRe
     file_name: input.file_name,
     display_name: restoredPresentation?.display_name ?? input.display_name,
     geometry_json: displayGeometryJson,
-    metadata_json: restoredPresentation?.metadata_json ?? input.metadata_json ?? null,
+    metadata_json: restoredPresentation?.metadata_json ?? importMetadataWithColour(existing, input),
     content_sha256: normalizedHash ?? existing?.content_sha256 ?? null,
     // Exact bytes are authoritative in the immutable revision. Keeping a
     // second multi-megabyte copy in the active projection doubles one writer
@@ -12889,7 +12892,8 @@ async function upsertGpxEvidenceChunked(db, input, chunkSize = 25, publicationRe
   })
   const publication = publish.immediate()
   if (!publication.published) throw new Error(publication.reason)
-  return readPublishedGpxImport(db, id, separation)
+  const published = readPublishedGpxImport(db, id, separation)
+  return restoring ? { ...published, restored: true } : published
 }
 
 /** Updates renderer presentation metadata without resending or rewriting retained GPX evidence. */
@@ -13037,6 +13041,7 @@ function assignGpxEvidenceToOuting(db, input) {
 async function selectWatchedGpxPathsToImport(db, missionId, paths, fingerprints = null) {
   const selected = []
   const unchanged = []
+  let retiredCount = 0
   for (const normalizedPath of paths) {
     const retired = readRetiredGpxSource(db, missionId, normalizedPath)
     if (retired === undefined) {
@@ -13052,14 +13057,20 @@ async function selectWatchedGpxPathsToImport(db, missionId, paths, fingerprints 
     try {
       const bytes = await readBoundedGpxSource(normalizedPath)
       contentSha256 = createHash('sha256').update(bytes).digest('hex')
-      if (contentSha256 === retired.content_sha256) continue
+      if (contentSha256 === retired.content_sha256) {
+        retiredCount++
+        continue
+      }
     } catch (error) {
       reason = error instanceof Error ? error.message : String(error)
     }
-    if (hasReportedGpxFailure(db, missionId, normalizedPath, contentSha256, reason)) continue
+    if (hasReportedGpxFailure(db, missionId, normalizedPath, contentSha256, reason)) {
+      retiredCount++
+      continue
+    }
     selected.push(normalizedPath)
   }
-  return { selected, unchanged }
+  return { selected, unchanged, retiredCount }
 }
 
 /**
@@ -13233,6 +13244,13 @@ function insertGpxRestoredEvent(db, missionId, previous, result, sourcePath, tim
     revision_sequence: Number(result.revision_sequence),
     restored: true,
   })
+}
+
+/** Only new worker imports start red. A replacement keeps even the absence of a legacy colour. */
+function importMetadataWithColour(existing, input) {
+  if (input.new_track_color === undefined) return input.metadata_json ?? null
+  if (existing !== undefined) return presentationForRestoredGpx(existing, input).metadata_json
+  return JSON.stringify({ ...JSON.parse(input.metadata_json), color: input.new_track_color })
 }
 
 /**

@@ -9,7 +9,7 @@ import type {
   Outing,
   UpsertGpxTrackImportInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
-import { writeGpxImportColorMetadata } from './gpx-style'
+import { getGpxImportColor, writeGpxImportColorMetadata } from './gpx-style'
 import {
   describeGpxMapCoverage,
   describeGpxMapRefreshFailure,
@@ -56,9 +56,12 @@ type GpxStoreBoundary = Partial<RetiredGpxStore> & {
       readonly revision_sequence?: number
       /** The shared track this file left; its name, path or outing may have changed too. */
       readonly separated_from_import_id?: string
+      readonly duplicate?: boolean
+      readonly restored?: boolean
     }[]
     /** Watched paths whose bytes match their live import; nothing was written for them [DON-350]. */
     readonly unchanged?: readonly string[]
+    readonly retiredCount?: number
     readonly failures?: readonly { readonly sourcePath: string; readonly reason: string }[]
     readonly dispatchDurationMs: number
   }>
@@ -112,6 +115,8 @@ export type GpxImportFileInput = {
 
 /** Store records carry imported_at, which tells a newly created track from an existing one [DON-319]. */
 export type GpxImportResult = Pick<GpxTrackImport, 'id'> & {
+  readonly duplicate?: boolean
+  readonly restored?: boolean
   readonly imported_at?: string
   readonly positionGapCount?: number
   readonly metadata_json?: string | null
@@ -119,7 +124,7 @@ export type GpxImportResult = Pick<GpxTrackImport, 'id'> & {
 
 type PathImportSource = { readonly skipRetiredSources: boolean }
 
-/** An operator's explicit import: a retired file is refused in plain words. */
+/** A deliberate reimport can bring a retired track back [DON-309]. */
 const DELIBERATE_IMPORT: PathImportSource = { skipRetiredSources: false }
 /** A watched-folder scan meets retired files every pass; they are skipped, not failures. */
 const WATCHED_FOLDER_SCAN: PathImportSource = { skipRetiredSources: true }
@@ -132,6 +137,8 @@ export type GpxImportOperationFailure = {
 }
 
 export type GpxImportOperationResult = {
+  readonly unchangedCount?: number
+  readonly retiredCount?: number
   readonly outcome: GpxImportOperationOutcome
   readonly imports: readonly GpxImportResult[]
   readonly failures?: readonly GpxImportOperationFailure[]
@@ -157,6 +164,8 @@ export type GpxRuntimeState = {
   readonly mapImports: readonly GpxTrackImport[]
   /** Active imports in the mission, drawn or not. */
   readonly mapImportTotal: number
+  /** Page-only and stale counts must never stand in for the mission total. */
+  readonly mapCountScope?: 'mission' | 'page' | 'pending' | 'stale'
   /** Operator words when the map does not show every imported track, or could not be refreshed. */
   readonly mapCoverageNotice: string | null
   /** One bounded projection window; additional imports are never silently implied absent. */
@@ -287,6 +296,7 @@ export async function startGpxRuntime(
         importIssues: missionId === previousMissionId ? state.importIssues : [],
         mapImports: missionId === previousMissionId ? state.mapImports : [],
         mapImportTotal: missionId === previousMissionId ? state.mapImportTotal : 0,
+        mapCountScope: missionId === null ? 'page' : 'pending',
         mapCoverageNotice: missionId === previousMissionId ? state.mapCoverageNotice : null,
         importPageNumber: missionId === previousMissionId ? state.importPageNumber : 1,
         hasMoreImports: missionId === previousMissionId ? state.hasMoreImports : false,
@@ -517,6 +527,8 @@ export async function startGpxRuntime(
       const missionToken = missionGeneration
       if (missionId === null) return operationResult('stale')
       const imported: GpxImportResult[] = []
+      let unchangedCount = 0
+      let retiredCount = 0
       const failures: GpxImportOperationFailure[] = []
       // A folder that cannot be opened is named as a folder, not counted as a GPX file [DON-337].
       const folderFailures: string[] = []
@@ -540,6 +552,8 @@ export async function startGpxRuntime(
             result = await importFilesIntoRuntime(files, missionId, missionToken)
           }
           imported.push(...result.imports)
+          unchangedCount += result.unchangedCount ?? 0
+          retiredCount += result.retiredCount ?? 0
           if (result.failures !== undefined) failures.push(...result.failures)
           hadFailure ||= result.outcome === 'failed'
           if (result.outcome === 'refused' || result.outcome === 'stale') {
@@ -573,6 +587,8 @@ export async function startGpxRuntime(
         imported.length > 0 ? 'imported' : hadFailure ? 'failed' : 'empty',
         imported,
         failures,
+        unchangedCount,
+        retiredCount,
       )
     },
     deleteImport: async (selected) => {
@@ -591,6 +607,7 @@ export async function startGpxRuntime(
         ...state,
         imports: state.imports.filter((entry) => entry.id !== importId),
         mapImports: state.mapImports.filter((entry) => entry.id !== importId),
+        mapCountScope: 'pending',
         loadingMoreImports: false,
       }
       publishRuntime()
@@ -830,7 +847,8 @@ export async function startGpxRuntime(
             file_name: parsed.fileName,
             display_name: parsed.displayName,
             geometry_json: parsed.geometryJson,
-            metadata_json: parsed.metadataJson,
+            metadata_json: writeGpxImportColorMetadata(parsed.metadataJson,
+              samePath === undefined ? '#FF0000' : getGpxImportColor(samePath.metadata_json)),
             content_sha256: contentSha256,
             source_bytes_base64: file.bytesBase64 ?? encodeUtf8Base64(file.contents),
             timing_class: parsed.timingClass,
@@ -887,6 +905,7 @@ export async function startGpxRuntime(
         ...state,
         importing: false,
         imports: projectionChanged ? projectionPage.entries : state.imports,
+        ...(projectionChanged ? { mapCountScope: 'pending' as const } : {}),
         loadingMoreImports: false,
         importPageNumber: projectionChanged ? 1 : state.importPageNumber,
         hasMoreImports: projectionChanged ? projectionPage.nextCursor !== null : state.hasMoreImports,
@@ -954,6 +973,8 @@ export async function startGpxRuntime(
     const imports: Awaited<ReturnType<typeof importNativePaths>>['imports'][number][] = []
     const nativeFailures: { readonly sourcePath: string; readonly reason: string }[] = []
     let finishedPaths = 0
+    let unchangedCount = 0
+    let retiredCount = 0
     try {
       // One admitted import, sent in store-sized chunks, so a large watched folder is not refused [M-40].
       // A chunk that throws stops the rest: a stalled or crashed worker is likely to fail again, and
@@ -978,6 +999,8 @@ export async function startGpxRuntime(
         }
         if (!isCurrent()) return operationResult('stale')
         finishedPaths += chunk.length
+        unchangedCount += result.unchanged?.length ?? 0
+        retiredCount += result.retiredCount ?? 0
         imports.push(...result.imports)
         if ('failures' in result && Array.isArray(result.failures)) nativeFailures.push(...result.failures)
       }
@@ -1000,6 +1023,7 @@ export async function startGpxRuntime(
         ...state,
         importing: false,
         imports: importPage !== null ? importPage.entries : state.imports,
+        ...(projectionChanged ? { mapCountScope: 'pending' as const } : {}),
         importPageNumber: importPage !== null ? 1 : state.importPageNumber,
         hasMoreImports: importPage !== null ? importPage.nextCursor !== null : state.hasMoreImports,
         loadingMoreImports: false,
@@ -1019,6 +1043,8 @@ export async function startGpxRuntime(
           fileName: fileNameFromPath(failure.sourcePath),
           reason: failure.reason,
         })),
+        unchangedCount,
+        retiredCount,
       )
     } catch (error) {
       if (!isCurrent()) return operationResult('stale')
@@ -1154,11 +1180,12 @@ export async function startGpxRuntime(
         // The last good map stays drawn until this read finishes; it then carries the latest saves.
         mapImports: mergeSavedPresentations(projection.entries, readFrom),
         mapImportTotal: projection.totalActive,
+        mapCountScope: 'mission',
         mapCoverageNotice: describeGpxMapCoverage(projection),
       }
     } catch (error) {
       if (!stillCurrent()) return
-      state = { ...state, mapCoverageNotice: describeGpxMapRefreshFailure(state.mapImports.length, toErrorMessage(error)) }
+      state = { ...state, mapCountScope: 'stale', mapCoverageNotice: describeGpxMapRefreshFailure(state.mapImports.length, toErrorMessage(error)) }
     }
     publishRuntime()
   }
@@ -1205,12 +1232,14 @@ export async function startGpxRuntime(
 
   /** Publishes the current runtime state without retaining a stale admission notice. */
   function publishRuntime(): void {
-    if (dependencies.gpxStore.listGpxMapProjectionPage === undefined && state.mapImports !== state.imports) {
+    if (dependencies.gpxStore.listGpxMapProjectionPage === undefined
+      && (state.mapImports !== state.imports || state.mapCountScope !== 'page')) {
       // Without a map projection the map can draw only the visible page, and says so [DON-350].
       state = {
         ...state,
         mapImports: state.imports,
         mapImportTotal: state.imports.length,
+        mapCountScope: 'page',
         mapCoverageNotice: describeGpxGaps(state.imports, describeListPageMapCoverage(
           state.imports.length,
           state.hasMoreImports || state.importPageNumber > 1,
@@ -1295,10 +1324,15 @@ function operationResult(
   outcome: GpxImportOperationOutcome,
   imports: readonly GpxImportResult[] = [],
   failures?: readonly GpxImportOperationFailure[],
+  unchangedCount = 0,
+  retiredCount = 0,
 ): GpxImportOperationResult {
-  return failures === undefined || failures.length === 0
-    ? { outcome, imports }
-    : { outcome, imports, failures }
+  return {
+    outcome, imports,
+    ...(failures?.length ? { failures } : {}),
+    ...(unchangedCount ? { unchangedCount } : {}),
+    ...(retiredCount ? { retiredCount } : {}),
+  }
 }
 
 /** Summarizes renderer-only failures without claiming native durable evidence retention. */

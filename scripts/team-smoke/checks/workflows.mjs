@@ -39,6 +39,31 @@ const PHOTO = Buffer.from(
   'base64',
 )
 
+/** Three existing tracks plus 42 new files should still show 45 on the final page. */
+async function checkGpxPageTotals(app, watchDirectory) {
+  const page = app.page
+  for (let index = 0; index < 42; index++) {
+    const lat = (51.98 + index * 0.0001).toFixed(5)
+    await writeFile(path.join(watchDirectory, `walk-${index}.gpx`),
+      `<gpx version="1.1"><trk><trkseg><trkpt lat="${lat}" lon="-9.7"/><trkpt lat="${lat}" lon="-9.71"/></trkseg></trk></gpx>`)
+  }
+  await page.getByTestId('gpx-rescan-watches').click()
+  const summary = page.getByTestId('gpx-import-summary')
+  const first = await summary.filter({ hasText: /45 active tracks.*Page 1 · 25 tracks on this page/u })
+    .waitFor({ timeout: 45_000 }).then(() => true, () => false)
+  expectProduct(first, `Expected 45 active GPX tracks, 25 on page one. Saw "${await summary.innerText()}" [DON-533].`)
+  await page.getByTestId('gpx-import-next-page').click()
+  const last = await summary.filter({ hasText: /45 active tracks.*Page 2 · 20 tracks on this page/u })
+    .waitFor({ timeout: 10_000 }).then(() => true, () => false)
+  await summary.scrollIntoViewIfNeeded()
+  await app.shot('gpx-counts-final-page')
+  expectProduct(last, `Expected 45 active GPX tracks, 20 on page two. Saw "${await summary.innerText()}" [DON-533].`)
+  const colours = await page.locator('[data-testid^="gpx-import-color-"][data-testid$="-hex"]').evaluateAll(
+    inputs => inputs.map(input => input.value))
+  expectProduct(colours.length === 20 && colours.every(value => value === '#FF0000'),
+    'Expected 20 red GPX tracks on the final page [DON-533].')
+}
+
 /** Writes a 30-point timed GPX track near the mock provider's area. */
 async function writeGpx(file) {
   const start = Date.now() - 30 * 60_000
@@ -309,6 +334,7 @@ export default [
     manualSteps: [
       'Marker at GR [DON-393]: enter V 83219 81074, save a named marker, reopen it and confirm the last digits are 81074. Restart the installed app, resume and reopen the same marker. Confirm 81074 again. In the coordinate converter, use V 80 84 and Create Marker Here; save and reopen the marker and confirm it shows V 80 84.',
       'Import through the native file picker and verify all 30 GPX points and the marker attachment are shown.',
+      'In a fresh synthetic mission, select 45 distinct GPX files in Import Files. Check the file receipt, 45 active tracks, pages of 25 and 20, and red lines. Change one colour, update that file in a watch and confirm the colour survives [DON-533].',
       'After relaunch, open the Rucksack with photo marker and select Open attachment. Check that the default viewer shows the synthetic photo. Close the viewer, move aside only the disposable profile’s saved copy, and retry. The marker must say that the saved file is missing. Put the file back and verify it opens again [DON-394].',
       'In the disposable synthetic profile only, close the viewer and keep the saved photo separately. Put a copy in its place with one byte changed after the PNG header and the same file size. Try Open attachment from the marker and Mission Review. Both must warn about alteration or damage without launching the viewer. Return the unchanged synthetic photo and verify both open it [DON-460].',
       'Check the GPX track is drawn straight after Import Files and after a watched-folder scan, without a relaunch (the smoke imports through the store bridge, so it checks the draw only after a relaunch) [DON-319].',
@@ -389,6 +415,7 @@ export default [
       }
       await app.page.getByTestId(`gpx-show-on-map-${importId}`).click()
       if (await drawnGpxSegments(app.page, importId) === 0) findings.push('"Show on map" did not draw the hidden GPX track again (DON-319)')
+      if (findings.length === 0) await checkGpxPageTotals(app, watchDirectory)
       await app.stop()
       expectProduct(findings.length === 0, `${findings.join('; ')}.`)
       const markers = withStore(profile, (db) => db.prepare('SELECT name FROM markers').all().map((row) => row.name))
@@ -407,6 +434,7 @@ export default [
       return `On a ${livedIn}: 2 markers stored; photo attachment stored byte-identical; GPX (30 timed points) imported via the app's import bridge, `
         + 'drawn after a relaunch and after a basemap switch; hidden in Layers it was described as hidden and "Show on map" drew it again. '
         + 'A watched folder saved before a clean restart was still listed and "Resumed watching" after it; a file dropped while closed and one dropped after the relaunch both imported [DON-337]. '
+        + 'With 45 active tracks, the two pages showed 25 and 20 respectively, all 20 on the final page red [DON-533]. '
         + 'Not automated: the draw straight after Import Files or a watched-folder scan (the bridge import bypasses the renderer\'s GPX runtime) and the native file picker; check both by hand.'
     },
   },

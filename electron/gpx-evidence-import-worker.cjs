@@ -95,6 +95,7 @@ async function run() {
           file_name: path.basename(normalizedPath),
           display_name: path.basename(normalizedPath).replace(/\.[^.]+$/u, ''),
           geometry_json: parsed.geometryJson,
+          new_track_color: '#FF0000',
           metadata_json: JSON.stringify({
             trackCount: parsed.trackCount,
             pointCount: parsed.points.length,
@@ -117,6 +118,8 @@ async function run() {
         }, beforeWrite)
         imports.push({
           id: stored.id,
+          ...(stored.duplicate ? { duplicate: true } : {}),
+          ...(stored.restored ? { restored: true } : {}),
           positionGapCount: parsed.positionGapCount,
           mission_id: stored.mission_id,
           source_path: stored.source_path,

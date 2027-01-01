@@ -1466,10 +1466,13 @@ export type MissionStore = Partial<RetiredGpxStore> & {
       readonly id: string
       /** The shared track this file left; its name, path or outing may have changed too. */
       readonly separated_from_import_id?: string
+      readonly duplicate?: boolean
+      readonly restored?: boolean
     }[]
     readonly failures: readonly { readonly sourcePath: string; readonly reason: string }[]
     /** Watched paths whose bytes already back a live import; nothing was written for them. */
     readonly unchanged?: readonly string[]
+    readonly retiredCount?: number
     readonly dispatchDurationMs: number
   }>
   readonly upsertSearchArea?: (input: Readonly<Record<string, unknown>>) => Promise<SearchArea>

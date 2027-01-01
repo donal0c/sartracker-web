@@ -108,6 +108,20 @@ describe('GPX panel shows when tracks are hidden on the map [DON-319]', () => {
   const button = (testId: string) => host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!
   const layersGroup = () => findCatalogNode(useLayerCatalogStore.getState().root, GPX_TRACKS_GROUP_NODE_ID)?.isVisible
 
+  it('distinguishes a final page of 20 from all 45 active tracks and avoids stale totals [DON-533]', () => {
+    const tracks = Array.from({ length: 45 }, (_, i) => track(String(i)))
+    useGpxStore.setState({ imports: tracks.slice(25), mapImports: tracks, mapImportTotal: 45,
+      importPageNumber: 2, mapCountScope: 'mission' })
+    act(() => root.render(createElement(GpxImportPanel)))
+    expect(text('gpx-import-summary')).toContain('45 active tracks · 0 on map, 45 hidden in Layers')
+    expect(text('gpx-import-summary')).toContain('Page 2 · 20 tracks on this page')
+    act(() => useGpxStore.setState({ mapCountScope: 'stale' }))
+    expect(text('gpx-import-summary')).toContain('Map counts out of date')
+    expect(text('gpx-import-summary')).not.toContain('45 active')
+    act(() => useGpxStore.setState({ mapCountScope: 'page', mapImports: tracks.slice(25), mapImportTotal: 20 }))
+    expect(text('gpx-import-summary')).not.toContain('20 active')
+  })
+
   it('shows a restore refusal and refreshes the list without opening a file [DON-323]', async () => {
     const row = { ...track('c'), retired_at: '2026-10-01T10:00:00Z', revision_sequence: 1 }
     const list = vi.fn().mockResolvedValue({ entries: [row], nextCursor: null })

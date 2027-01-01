@@ -42,6 +42,7 @@ export function GpxImportPanel() {
   const imports = useGpxStore((state) => state.imports)
   const mapImports = useGpxStore((state) => state.mapImports)
   const mapImportTotal = useGpxStore((state) => state.mapImportTotal)
+  const mapCountScope = useGpxStore((state) => state.mapCountScope)
   const outings = useGpxStore((state) => state.outings)
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
   const watchNotice = useGpxStore((state) => state.watchNotice)
@@ -90,10 +91,17 @@ export function GpxImportPanel() {
         describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds) === 'on_map').length
       const hidden = mapImports.length - onMap
       const notDrawn = Math.max(0, mapImportTotal - mapImports.length)
-      const paging = hasMoreImports || importPageNumber > 1 ? ` · page ${importPageNumber}` : ''
-      return `${imports.length}${hasMoreImports ? '+' : ''} listed · ${onMap} on map${hidden > 0 ? `, ${hidden} hidden in Layers` : ''}${notDrawn > 0 ? `, ${notDrawn} not drawn` : ''}${paging} · ${watchedDirectories.length} watched`
+      const paged = hasMoreImports || importPageNumber > 1
+      const page = `Page ${importPageNumber} · ${imports.length} track${imports.length === 1 ? '' : 's'} on this page`
+      const watched = `${watchedDirectories.length} watched`
+      if (mapCountScope === 'pending') return `${page} · Checking map counts · ${watched}`
+      if (mapCountScope === 'stale') return `${page} · Map counts out of date · ${watched}`
+      const total = mapCountScope === 'mission' && (paged || mapImportTotal !== imports.length)
+        ? `${mapImportTotal} active track${mapImportTotal === 1 ? '' : 's'}`
+        : paged ? 'This page' : `${imports.length} listed`
+      return `${total} · ${onMap} on map${hidden > 0 ? `, ${hidden} hidden in Layers` : ''}${notDrawn > 0 ? `, ${notDrawn} not drawn` : ''}${paged ? ` · ${page}` : ''} · ${watched}`
     },
-    [gpxGroupVisibility, hasMoreImports, hiddenGpxImportIds, importPageNumber, imports.length, mapImportTotal, mapImports, watchedDirectories.length],
+    [gpxGroupVisibility, hasMoreImports, hiddenGpxImportIds, importPageNumber, imports.length, mapCountScope, mapImportTotal, mapImports, watchedDirectories.length],
   )
 
   return (
@@ -307,7 +315,7 @@ export function GpxImportPanel() {
             data-testid="gpx-import-pagination"
           >
             <p className="text-xs font-semibold text-amber-100">
-              Showing bounded GPX page {importPageNumber} ({imports.length} track{imports.length === 1 ? '' : 's'}).
+              Page {importPageNumber} · {imports.length} track{imports.length === 1 ? '' : 's'} on this page.
               {hasMoreImports ? ' More imported evidence is available.' : ' This is the final page.'}
             </p>
             <div className="mt-2 flex gap-2">
@@ -559,19 +567,33 @@ function problem(message: string): GpxActionOutcome {
 
 /** Gives an import result its words and tone; anything left out or not run is a problem, never a success. */
 function describeImportResult(result: GpxImportOperationResult, context: string): GpxActionOutcome {
+  const skipped = [
+    result.unchangedCount && `${result.unchangedCount} unchanged`,
+    result.retiredCount && `${result.retiredCount} retired`,
+  ].filter(Boolean)
+  const message = describeImportOutcome(result, context) + (skipped.length ? ` Skipped ${skipped.join(', ')}.` : '')
   if (result.outcome === 'imported' && result.imports.some(hasGpxPositionGap)) {
-    return problem(`${describeImportOutcome(result, context)} GPX gaps. Points with no fix or invalid coordinates were excluded. Check the original tracks.`)
+    return problem(`${message} GPX gaps. Points with no fix or invalid coordinates were excluded. Check the original tracks.`)
   }
   const succeeded = result.outcome === 'empty'
     || (result.outcome === 'imported' && (result.failures?.length ?? 0) === 0)
-  return (succeeded ? done : problem)(describeImportOutcome(result, context))
+  return (succeeded ? done : problem)(message)
 }
 
 /** Produces an operator-facing sentence for each explicit import outcome. */
 function describeImportOutcome(result: GpxImportOperationResult, context: string): string {
   switch (result.outcome) {
     case 'imported': {
+      const tracks = new Set(result.imports.map(entry => entry.id)).size
+      const duplicates = result.imports.filter(entry => entry.duplicate).length
+      const restored = result.imports.filter(entry => entry.restored).length
+      const details = [
+        (result.imports.length > 1 || duplicates) && `${tracks} distinct track${tracks === 1 ? '' : 's'}`,
+        duplicates && `${duplicates} duplicate${duplicates === 1 ? '' : 's'}`,
+        restored && `${restored} restored from retired tracks`,
+      ].filter(Boolean)
       const imported = `${result.imports.length} GPX file${result.imports.length === 1 ? '' : 's'}`
+        + (details.length ? ` (${details.join(', ')})` : '')
       const failureSuffix = result.failures === undefined || result.failures.length === 0
         ? ''
         : ` ${result.failures.length} file${result.failures.length === 1 ? '' : 's'} failed: ${nameFailures(result.failures)}`

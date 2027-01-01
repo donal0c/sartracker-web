@@ -24,6 +24,11 @@ type RunnerInput = Readonly<Record<string, unknown>> & { readonly signal?: Abort
 type Runner = (input: RunnerInput) => Promise<unknown> & { readonly workerExited?: Promise<void> }
 
 type Store = {
+  listGpxImportPage(input: { missionId: string; cursor?: string; limit: number }): Promise<{
+    entries: { id: string; metadata_json: string | null }[]
+    nextCursor: string | null
+  }>
+  updateGpxImportPresentation(input: Record<string, unknown>): Promise<unknown>
   prepareClose(): Promise<void>
   close(): void
   info(): Promise<{ readonly database_path: string }>
@@ -97,6 +102,45 @@ describe('watched GPX rescans and interrupted batches [DON-350]', () => {
       db.close()
     }
   }
+
+  it('accounts for 45 files across pages, starts red and keeps a chosen colour through revisions', async () => {
+    const native = await createStore()
+    const { id: missionId } = await native.createMission({ name: 'GPX totals' })
+    const paths = Array.from({ length: 45 }, (_, i) => path.join(userDataPath!, `track-${i}.gpx`))
+    // Approximate the reported 11.3 MiB in total without adding a slow point-count benchmark.
+    const source = (i: number) => gpxTrack(String(i), 2, i).padEnd(263_309, ' ')
+    await Promise.all(paths.map((file, i) => writeFile(file, source(i))))
+    const result = await native.importGpxEvidencePaths({ missionId, paths })
+    expect(result.failures).toEqual([])
+    expect(result.imports).toHaveLength(45)
+    const first = await native.listGpxImportPage({ missionId, limit: 25 })
+    expect(first.entries).toHaveLength(25)
+    expect(first.nextCursor).toBeTruthy()
+    const second = await native.listGpxImportPage({ missionId, limit: 25, cursor: first.nextCursor! })
+    expect(second.entries).toHaveLength(20)
+    expect(second.nextCursor).toBeNull()
+    const rows = [...first.entries, ...second.entries]
+    expect(new Set(rows.map(row => row.id)).size).toBe(45)
+    expect((await native.listGpxMapProjectionPage({ missionId })).totalActive).toBe(45)
+    expect.soft(new Set(rows.map(row => JSON.parse(row.metadata_json!).color))).toEqual(new Set(['#FF0000']))
+    const duplicate = path.join(userDataPath!, 'same-content.gpx')
+    await writeFile(duplicate, source(1))
+    const alias = await native.importGpxEvidencePaths({ missionId, paths: [duplicate] })
+    expect(alias.imports).toMatchObject([{ id: result.imports[1]!.id, duplicate: true }])
+    expect((await native.listGpxMapProjectionPage({ missionId })).totalActive).toBe(45)
+    const id = result.imports[0]!.id
+    await native.updateGpxImportPresentation({
+      id, mission_id: missionId, expected_source_path: paths[0], expected_revision_sequence: 1, display_name: 'track-0',
+      metadata_json: JSON.stringify({ ...JSON.parse(rows.find(row => row.id === id)!.metadata_json!), color: '#123456' }),
+    })
+    for (const points of [3, 30]) {
+      await writeFile(paths[0]!, gpxTrack('Revised', points))
+      const changed = await native.importGpxEvidencePaths({ missionId, paths: [paths[0]!], skipRetiredSources: true })
+      expect(changed.failures).toEqual([])
+      const page = await native.listGpxImportPage({ missionId, limit: 25 })
+      expect.soft(JSON.parse(page.entries.find(row => row.id === id)!.metadata_json!)).toMatchObject({ color: '#123456', pointCount: points })
+    }
+  })
 
   it('a rescan of unchanged files adds no batch, receipt, revision or event, and reports them as unchanged [M-38] [M-37]', async () => {
     await createStore()

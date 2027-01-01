@@ -200,6 +200,24 @@ describe('GPX operator action results [DON-274]', () => {
     expect(refusals()).toEqual(['The colour of Current was not changed. Moved.'])
   })
 
+  it('separates duplicate files, skips and failures from the track count [DON-533]', async () => {
+    const rescanWatchedDirectories = vi.fn().mockResolvedValue({
+      outcome: 'imported', imports: [{ id: 'a' }, { id: 'a', duplicate: true }, { id: 'b', restored: true }],
+      unchangedCount: 4, retiredCount: 1, failures: [{ fileName: 'bad.gpx', reason: 'Unreadable.' }],
+    })
+    useGpxStore.setState({ controller: { rescanWatchedDirectories } as unknown as GpxRuntimeController,
+      watchedDirectories: ['/tracks'] })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-rescan-watches')
+    expect(status()).toContain('3 GPX files')
+    expect(status()).toContain('2 distinct tracks')
+    expect(status()).toContain('1 duplicate')
+    expect(status()).toContain('1 restored')
+    expect(status()).toContain('4 unchanged')
+    expect(status()).toContain('1 retired')
+    expect(status()).toContain('1 file failed: bad.gpx')
+  })
+
   it('shows a failed import as an alert and a clean one as success [DON-473]', async () => {
     source.chooseFilePaths.mockResolvedValue(['/tracks/a.gpx'])
     const importPaths = vi.fn()

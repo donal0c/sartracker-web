@@ -193,6 +193,7 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
     const again = await missionStore.importGpxEvidencePaths({ missionId: mission.id, paths: [sourcePath] })
 
     expect(again.failures ?? []).toEqual([])
+    expect(again.imports[0]).toMatchObject({ restored: true })
     expect(again.imports.map((entry) => entry.id)).toEqual([importId])
     await withDb((db) => {
       expect(db.prepare('SELECT retired_at, revision_sequence FROM gpx_track_imports WHERE id = ?').get(importId))
@@ -227,6 +228,7 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
       missionId: mission.id, paths: [sourcePath], skipRetiredSources: true,
     })
     expect(unchanged.imports).toEqual([])
+    expect(unchanged).toMatchObject({ retiredCount: 1 })
     await writeFile(sourcePath, TRACK_CHANGED)
     const changed = await missionStore.importGpxEvidencePaths({
       missionId: mission.id, paths: [sourcePath], skipRetiredSources: true,
