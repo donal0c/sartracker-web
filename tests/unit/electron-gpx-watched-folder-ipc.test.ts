@@ -525,6 +525,61 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     }
   })
 
+  it('preserves both damaged files and holds unverified losses through restart until exact bytes return', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-rebuild-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-rebuild-folder-'))
+    directories.push(profile, root)
+    const file = path.join(root, 'absent.gpx')
+    const bytes = '<gpx version="1.1"><trk><trkseg><trkpt lat="52" lon="-9"/><trkpt lat="52.1" lon="-9"/></trkseg></trk></gpx>'
+    const { bridge } = startAppRun(profile, root, [], {
+      gpxMoves: { unfinished: () => null, manualRecovery: () => [] },
+      readGpxSourceRows: () => [{ id: 'one', source_path: file, display_name: 'Saved',
+        content_sha256: createHash('sha256').update(bytes).digest('hex'), alias: null, retired_at: null, revision_sequence: 1, outing_id: null }],
+    })
+    await bridge.chooseGpxDirectoryPath()
+    await bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [root] })
+    const status = path.join(profile, 'gpx-presence-' + createHash('sha256').update('m').digest('hex') + '.json')
+    await writeFile(status, '{bad-main')
+    await writeFile(status + '.backup', '{bad-backup')
+    const check = (confirm?: string) => bridge.readGpxSources('m', true, '', JSON.stringify([[root], null]), confirm)
+    const before = await check()
+    expect(before.statusUnavailable).toBe(true)
+    expect(before.repairToken).toMatch(/^[a-f0-9]{64}$/)
+    expect(await readFile(status, 'utf8')).toBe('{bad-main')
+    const repaired = await check(before.repairToken!)
+    expect(repaired.statusUnavailable).toBe(false)
+    expect(repaired.unconfirmedGpxFolders).toHaveLength(1)
+    expect(repaired.missingGpxIds).toEqual([])
+    expect(repaired.heldGpxIds).toEqual(['one'])
+    expect((await bridge.readGpxSources('m')).heldGpxIds).toEqual(['one'])
+    const damaged = (await readdir(profile)).filter(name => name.includes('.damaged-'))
+    expect((await Promise.all(damaged.map(name => readFile(path.join(profile, name), 'utf8')))).sort()).toEqual(['{bad-backup', '{bad-main'])
+    await writeFile(file, 'different')
+    await expect(check()).rejects.toThrow(/changed/)
+    await writeFile(file, bytes)
+    expect((await check()).heldGpxIds).toEqual([])
+    await writeFile(status, '{"version":2}')
+    expect((await check(before.repairToken!)).repairToken).toBeFalsy()
+    expect(await readFile(status, 'utf8')).toBe('{"version":2}')
+  })
+
+  it('holds a legacy track without a fingerprint through repair and a fresh app run', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-legacy-'))
+    directories.push(profile)
+    const start = () => startAppRun(profile, profile, [], {
+      gpxMoves: { unfinished: () => null, manualRecovery: () => [] },
+      readGpxSourceRows: () => [{ id: 'legacy', source_path: path.join(profile, 'legacy.gpx'), display_name: 'Saved',
+        content_sha256: null, alias: null, retired_at: null, revision_sequence: 1, outing_id: null }],
+    }).bridge
+    const bridge = start()
+    const file = path.join(profile, 'gpx-presence-' + createHash('sha256').update('m').digest('hex') + '.json')
+    await writeFile(file, '{bad-main')
+    const before = await bridge.readGpxSources('m')
+    const repaired = await bridge.readGpxSources('m', true, '', JSON.stringify([[], null]), before.repairToken!)
+    expect(repaired.heldGpxIds).toEqual(['legacy'])
+    expect((await start().readGpxSources('m')).heldGpxIds).toEqual(['legacy'])
+  })
+
   it.each(['already', 'during'])('keeps a track retired %s the first scan out of pending warnings', async when => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-retired-'))
     directories.push(profile)
@@ -750,6 +805,8 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       listGpxMapProjectionPage.mockClear()
       await expect(runtime.rescanWatchedDirectories(undefined, 'manual')).resolves.toMatchObject({ mapRetry: 'refreshed' })
       expect(listGpxMapProjectionPage).toHaveBeenCalledOnce()
+      expect(applyRuntime.mock.lastCall?.[0].statusUnavailable).toBe(true)
+      await runtime.rescanWatchedDirectories(undefined, 'manual', applyRuntime.mock.lastCall?.[0].repairToken)
       expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ gpxSourceWarning: null, mapCountScope: 'mission' })
       await expect(bridge.readGpxSources(id)).resolves.toMatchObject({ missingGpxIds: [] })
       await writeFile(file, '{"version":2}')
@@ -798,6 +855,8 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       await expect(bridge.readGpxSources(missionId)).resolves.toMatchObject({
         statusUnavailable: true, gpxSourceWarning: expect.stringMatching(/damaged/),
       })
+      const token = (await read()).repairToken!
+      await bridge.readGpxSources(missionId, true, '', JSON.stringify([[root], null]), token)
       expect((await read()).missingGpxIds?.slice().sort()).toEqual([original, changed].sort())
       expect((await readdir(profile)).some(name => name.startsWith(status + '.damaged-'))).toBe(true)
       await save([])

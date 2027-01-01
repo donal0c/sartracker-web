@@ -24,6 +24,8 @@ export type GpxSourceState = {
   readonly sourceReadError?: string
   readonly pendingGpxMove?: { token: string; source: string; target: string; root: string; holding?: string } | null
   readonly statusUnavailable?: boolean
+  readonly repairToken?: string | null
+  readonly heldGpxIds?: readonly string[]
   readonly unconfirmedGpxFolders?: readonly { root: string; identity: string }[]
   readonly savedCopies?: readonly string[]
   readonly gpxSources?: Readonly<Record<string, GpxSourceRecord>> | undefined

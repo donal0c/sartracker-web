@@ -4,6 +4,31 @@ import { startGpxRuntime } from '../../src/features/gpx/start-gpx-runtime'
 import type { GpxTrackImport } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 describe('startGpxRuntime', () => {
+  it('retries a stale map independently of unreadable status without losing the selected session copy', async () => {
+    const applyRuntime = vi.fn()
+    const listGpxMapProjectionPage = vi.fn().mockResolvedValue({
+      entries: [], totalActive: 2, filtered: 2, undrawn: [], nextCursor: null, truncated: false,
+    })
+    const readGpxSources = vi.fn().mockResolvedValueOnce({ version: 'a', statusUnavailable: true, missingGpxIds: [],
+      gpxSourceWarning: 'GPX status requires a newer release.' }).mockResolvedValue({ version: 'a' })
+    const runtime = await startGpxRuntime({ applyRuntime,
+      gpxStore: { listGpxImports: vi.fn().mockResolvedValue([]), deleteGpxImport: vi.fn(),
+        upsertGpxImport: vi.fn(), listGpxMapProjectionPage },
+      watchedFolderStore: { loadWatchedFolders: vi.fn().mockResolvedValue({ paths: [] }), saveWatchedFolders: vi.fn(), readGpxSources },
+    })
+    await runtime.refreshMission('m')
+    listGpxMapProjectionPage.mockRejectedValueOnce(new Error('Busy'))
+    await runtime.selectTracks!('m', [], [], ['saved'])
+    expect(applyRuntime.mock.lastCall?.[0].mapCountScope).toBe('stale')
+    listGpxMapProjectionPage.mockClear()
+    const receipt = await runtime.rescanWatchedDirectories(undefined, 'manual')
+    expect(listGpxMapProjectionPage).toHaveBeenCalledOnce()
+    expect(receipt.mapRetry).toBe('refreshed')
+    expect(receipt.areaIncomplete).toBeFalsy()
+    expect(readGpxSources).toHaveBeenCalledOnce()
+    expect(applyRuntime.mock.lastCall?.[0].savedCopies).toEqual(['saved'])
+  })
+
   it('allows only selected saved copies with unreadable status, with no inheritance on reopen', async () => {
     const applyRuntime = vi.fn()
     const listGpxMapProjectionPage = vi.fn().mockResolvedValue({

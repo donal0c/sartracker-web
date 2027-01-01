@@ -308,7 +308,7 @@ export async function startGpxRuntime(
     selectTracks: async (missionId, ids, days, copies = state.savedCopies ?? []) => {
       if (state.activeMissionId !== missionId) return
       const saved = new Set(copies)
-      const omitted = new Set([...ids, ...(state.missingGpxIds ?? []).filter(id => !saved.has(id))])
+      const omitted = new Set([...ids, ...[...state.missingGpxIds ?? [], ...state.heldGpxIds ?? []].filter(id => !saved.has(id))])
       const next = state.statusUnavailable ? JSON.stringify({ only: true, ids: copies.filter(id => !omitted.has(id)), days })
         : omitted.size || days.length ? JSON.stringify({ ids: [...omitted], days }) : undefined
       if (!awaitingSources && state.mapCountScope !== 'stale' && next === selection && copies === state.savedCopies && (state.omittedTracks === ids ||
@@ -360,7 +360,7 @@ export async function startGpxRuntime(
         ...state,
         activeMissionId: missionId,
         ...(missionId === previousMissionId ? {} : { gpxSources: undefined, unverifiedGpxCount: 0, statusUnavailable: false,
-          missingGpxIds: [], returnedRetiredGpxIds: [], gpxSourceWarning: null, pendingGpxMove: null }),
+          missingGpxIds: [], heldGpxIds: [], repairToken: null, returnedRetiredGpxIds: [], gpxSourceWarning: null, pendingGpxMove: null }),
         imports: missionId === previousMissionId ? state.imports : [],
         outings: missionId === previousMissionId ? state.outings : [],
         watchedDirectories: missionId === previousMissionId ? state.watchedDirectories : [],
@@ -645,11 +645,10 @@ export async function startGpxRuntime(
       if (state.importing || (readingArea && state.areaRoot)) {
         return operationResult('refused')
       }
-      const retrySources = !!sourceError || !!state.statusUnavailable
-      const retryMap = trigger === 'manual' && (state.mapCountScope === 'stale' || retrySources)
+      const retryMap = trigger === 'manual' && !confirm && (state.mapCountScope === 'stale' || !state.watchedDirectories.length)
       const initialMapRead = mapRefreshToken
       const watchSource = dependencies.watchSource
-      if (!retryMap && (watchSource === undefined || state.watchedDirectories.length === 0)) {
+      if (!retryMap && !confirm && (watchSource === undefined || state.watchedDirectories.length === 0)) {
         return operationResult('empty')
       }
 
@@ -738,8 +737,7 @@ export async function startGpxRuntime(
       if (missionToken !== missionGeneration || areaToken !== areaGeneration || watched !== state.watchedDirectories) {
         return operationResult('stale', imported, failures)
       }
-      // With no watches, an explicit retry can still repair the saved status mirror.
-      const complete = (watched.length > 0 || (retryMap && retrySources)) && !areaIncomplete && !hadFailure && !failures.length &&
+      const complete = (watched.length > 0 || !!confirm) && !areaIncomplete && !hadFailure && !failures.length &&
         !retiredIssueCount && !omissions.some(Boolean)
       if (complete || imported.length) {
         if (!await refreshSources(complete, complete ? confirm : undefined)) areaIncomplete = true
@@ -765,7 +763,6 @@ export async function startGpxRuntime(
         retiredIssueCount,
       )
       const result = areaIncomplete ? { ...receipt, areaIncomplete: true } : receipt
-      if (retryMap && (sourceError || state.statusUnavailable)) return { ...result, mapRetry: 'failed' }
       if (!retryMap) return trigger === 'manual' && state.mapCountScope === 'stale'
         ? { ...result, mapRetry: 'failed' } : result
       const isCurrent = () => missionToken === missionGeneration && state.activeMissionId === missionId
@@ -865,6 +862,7 @@ export async function startGpxRuntime(
     const token = opening ? missionGeneration : ++sourceRequest
     const current = () => opening ? token === missionGeneration && !sourceVersion : token === sourceRequest
     const readFrom = presentationSequence
+    const before = state.gpxSources
     const publication = importPublication
     try {
       const { version, ...next } = await read(mission, complete, sourceVersion,
@@ -876,7 +874,14 @@ export async function startGpxRuntime(
         state = { ...state, gpxSources: undefined, pendingGpxMove: next.pendingGpxMove ?? null }
         throw new Error(next.sourceReadError)
       }
-      if (version === sourceVersion && (!complete || !sourceError)) return !state.statusUnavailable
+      if (version === sourceVersion) {
+        if (complete && sourceError) {
+          sourceError = ''
+          state = { ...state, gpxSourceWarning: sourceNotice }
+          publishRuntime()
+        }
+        return true
+      }
       if (complete) sourceError = ''
       if (version !== sourceVersion) sourceNotice = next.gpxSourceWarning ?? null
       sourceVersion = version
@@ -885,16 +890,15 @@ export async function startGpxRuntime(
         const records = { ...next.gpxSources }
         for (const [id, row] of Object.entries(records)) {
           const current = state.gpxSources?.[id]
-          if (current?.retired && !row.retired) records[id] = current
+          if (current?.retired && !row.retired && current !== before?.[id]) records[id] = current
           else if (current && current.revision > row.revision && current.canonicalPath === row.canonicalPath) {
             records[id] = { ...row, revision: current.revision, outingId: current.outingId }
           }
         }
         next.gpxSources = records
       }
-      if (state.statusUnavailable !== !!next.statusUnavailable) state = { ...state, savedCopies: [] }
       if (!next.statusUnavailable && next.missingGpxIds && state.savedCopies?.length) {
-        const missing = new Set(next.missingGpxIds)
+        const missing = new Set([...next.missingGpxIds, ...next.heldGpxIds ?? []])
         state = { ...state, savedCopies: state.savedCopies.filter(id => missing.has(id)) }
       }
       state = { ...state, ...next, gpxSourceWarning: sourceError ? sourceError + (sourceNotice ?? '') : sourceNotice }
@@ -902,7 +906,7 @@ export async function startGpxRuntime(
       if (!current()) return false
       const reason = describeWatchError(error)
       sourceError = 'GPX source status uncertain. ' + reason + (reason.includes('newer release') ? ' '
-        : state.watchedDirectories.length ? ' Rescan watches. ' : ' Retry GPX map. ')
+        : state.watchedDirectories.length ? ' Rescan watches. ' : ' Check profile access and reopen the mission. ')
       state = { ...state, gpxSourceWarning: sourceError + (sourceNotice ?? '') }
       if (awaitingSources) await refreshMap(mission, current)
       publishRuntime()
@@ -910,7 +914,7 @@ export async function startGpxRuntime(
     }
     await controller.selectTracks!(mission, state.omittedTracks ?? [], state.omittedDays ?? [])
     if (opening ? token === missionGeneration : token === sourceRequest) publishRuntime()
-    return !state.statusUnavailable
+    return true
   }
 
   /** Never substitute a newer row for the one that supplied the operator's controls. */
@@ -1455,7 +1459,8 @@ export async function startGpxRuntime(
       state = {
         ...state,
         mapImports: selection ? state.imports.filter(row => !state.omittedTracks?.includes(row.id)
-          && !state.missingGpxIds?.includes(row.id) && !(row.outing_id && state.omittedDays?.includes(row.outing_id))) : state.imports,
+          && (state.savedCopies?.includes(row.id) || !(state.statusUnavailable || state.missingGpxIds?.includes(row.id)
+            || state.heldGpxIds?.includes(row.id))) && !(row.outing_id && state.omittedDays?.includes(row.outing_id))) : state.imports,
         mapImportTotal: state.imports.length,
         mapCountScope: 'page',
         mapCoverageNotice: describeGpxGaps(state.imports, describeListPageMapCoverage(

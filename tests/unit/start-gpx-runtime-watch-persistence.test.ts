@@ -52,6 +52,23 @@ async function startRuntime(options: {
 }
 
 describe('watched GPX folders survive a restart [DON-337]', () => {
+  it('keeps the session copy and clears only a transient source error when status has not changed', async () => {
+    const { store } = createSavedWatches({ m: ['/a'] })
+    const readGpxSources = vi.fn().mockResolvedValueOnce({ version: '1', statusUnavailable: true, missingGpxIds: [],
+      gpxSourceWarning: 'Newer release required.' }).mockRejectedValueOnce(new Error('Drive removed'))
+      .mockResolvedValue({ version: '1' })
+    const { controller, state } = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    await controller.refreshMission('m')
+    await controller.selectTracks!('m', [], [], ['a'])
+    await controller.rescanWatchedDirectories()
+    expect(state()?.gpxSourceWarning).toContain('Drive removed')
+    const receipt = await controller.rescanWatchedDirectories(undefined, 'manual')
+    expect(state()?.savedCopies).toEqual(['a'])
+    expect(state()?.gpxSourceWarning).toBe('Newer release required.')
+    expect(receipt.areaIncomplete).toBeFalsy()
+    expect(receipt.outcome).toBe('empty')
+  })
+
   it('reports the confirmed folder independently while another folder still needs a decision', async () => {
     const { store } = createSavedWatches({ m: ['/a', '/b'] })
     const a = { root: '/a', identity: 'a' }, b = { root: '/b', identity: 'b' }
