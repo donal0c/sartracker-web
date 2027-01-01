@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto')
+const { prepareGpxDisplay, displayPredicate, displayWarnings } = require('./gpx-replay-display.cjs')
 const {
   isArchiveBearingDrawing, omitUnreadableBearingMetadata, scrubSessionPaths,
 } = require('./archive-review-result-projection.cjs')
@@ -442,6 +443,7 @@ function readTrackRows(database, input, cursor) {
   if (cursor !== null && cursor.eligiblePositionCount !== positionStats.eligibleCount) {
     throw createReplayPagingChangedError('eligible-position-count', cursor.eligiblePositionCount, positionStats.eligibleCount)
   }
+  prepareGpxDisplay(database, input, orderGpxRevisions(input), GPX_VISIBLE_AT_SELECTED_TIME, sqlIdFilter('eligible.outing_id', input.outingIds))
   const totalTrackCount = countReplayTrackRows(database, input, positionStats.eligibleCount)
   if (cursor !== null && cursor.eligibleTrackCount !== totalTrackCount) {
     throw createReplayPagingChangedError('eligible-track-count', cursor.eligibleTrackCount, totalTrackCount)
@@ -621,7 +623,7 @@ function readInitialGpxTrackRows(database, input, key, direction, candidateLimit
       ON points.import_id = eligible_gpx.import_id
       AND points.revision_sequence = eligible_gpx.source_revision_sequence
     WHERE eligible_gpx.replay_rank = 1 AND points.source_time IS NOT NULL
-      AND points.source_time <= ?${outingFilter.sql}${keyPredicate}
+      AND points.source_time <= ?${outingFilter.sql}${keyPredicate}${displayPredicate(database)}
     ORDER BY points.source_time ${order}, eligible_gpx.recorded_at ${order},
       eligible_gpx.import_id ${order}, points.segment_index ${order}, points.point_index ${order}
     LIMIT ?`).all(
@@ -668,7 +670,7 @@ function countReplayTrackRows(database, input, eligiblePositionCount) {
           AND points.revision_sequence = eligible_gpx.source_revision_sequence
         WHERE eligible_gpx.replay_rank = 1
           AND points.source_time IS NOT NULL
-          AND points.source_time <= ?${outingFilter.sql}`)
+          AND points.source_time <= ?${outingFilter.sql}${displayPredicate(database)}`)
     .get(
       input.missionId, input.selectedTime, input.selectedTime,
       input.selectedTime, ...outingFilter.params,
@@ -790,7 +792,7 @@ function countStaticGpxPoints(database, input) {
     JOIN gpx_evidence_points AS points
       ON points.import_id = eligible.import_id
       AND points.revision_sequence = eligible.source_revision_sequence
-    WHERE eligible.replay_rank = 1 AND points.source_time IS NULL${outingFilter.sql}`)
+    WHERE eligible.replay_rank = 1 AND points.source_time IS NULL${outingFilter.sql}${displayPredicate(database)}`)
     .get(input.missionId, input.selectedTime, input.selectedTime, ...outingFilter.params)
   return Number(row?.count ?? 0)
 }
@@ -814,7 +816,7 @@ function readStaticGpxEvidence(database, input) {
         (SELECT COUNT(*) FROM gpx_evidence_points AS points
           WHERE points.import_id = eligible.import_id
             AND points.revision_sequence = eligible.source_revision_sequence
-            AND points.source_time IS NULL) AS static_point_count,
+            AND points.source_time IS NULL${displayPredicate(database)}) AS static_point_count,
         (SELECT COUNT(*) FROM gpx_evidence_rejections AS rejections
           WHERE rejections.import_id = eligible.import_id
             AND rejections.revision_sequence = eligible.source_revision_sequence) AS rejection_count
@@ -824,7 +826,7 @@ function readStaticGpxEvidence(database, input) {
             SELECT 1 FROM gpx_evidence_points AS points
             WHERE points.import_id = eligible.import_id
               AND points.revision_sequence = eligible.source_revision_sequence
-              AND points.source_time IS NULL
+              AND points.source_time IS NULL${displayPredicate(database)}
           ) OR EXISTS (
             SELECT 1 FROM gpx_evidence_rejections AS rejections
             WHERE rejections.import_id = eligible.import_id
@@ -892,6 +894,7 @@ function readReplayLimitations(
       count: Number(omittedLegacyState.count),
     })
   }
+  limitations.push(...displayWarnings(database))
   if (staticGpxPointCount > 0) {
     limitations.push({
       code: 'undated_gpx_static',

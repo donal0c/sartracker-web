@@ -1,3 +1,4 @@
+import { hasGpxPositionGap } from '../gpx/read-gpx-map-projection'
 import { normalizeLegacyRosterAttestation, readLegacyRosterAttestation, type LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import { normalizeMarkerGridReference, retainMarkerGridReference } from '../../../shared/marker-grid-reference.mjs'
 import type {
@@ -3606,6 +3607,9 @@ export async function buildBrowserReplay(
   const eligiblePositionCount = positionTracks.length
   const staticGpxPointCount = eligibleGpxPoints.filter((point) =>
     point.timestamp === null && isSelectedGpxImport(point.importId)).length
+  const hasPositionGap = state.gpxImports.some((entry) => missionImportIds.has(entry.id)
+    && eligibleRevisionByImport.get(entry.id) === entry.revision_sequence
+    && isSelectedGpxImport(entry.id) && hasGpxPositionGap(entry))
   const staticGpxEvidence = state.gpxImports
     .filter((entry) => missionImportIds.has(entry.id)
       && (outingFilterIds === null
@@ -3687,6 +3691,10 @@ export async function buildBrowserReplay(
         code: 'browser_harness_version_history_unavailable',
         message: 'Browser validation cannot claim historical mutable-object versions from operational SQLite.',
       },
+      ...(hasPositionGap ? [{
+        code: 'gpx_position_gap',
+        message: 'GPX gaps. Points with no fix or invalid coordinates were excluded. Do not assume the ground between positions was searched.',
+      }] : []),
       ...(staticGpxPointCount === 0 ? [] : [{
         code: 'undated_gpx_static',
         message: 'Undated GPX points remain static and are excluded from precise replay placement.',

@@ -14,6 +14,7 @@ import {
   describeGpxMapCoverage,
   describeGpxMapRefreshFailure,
   describeListPageMapCoverage,
+  describeGpxGaps,
   readGpxMapProjection,
 } from './read-gpx-map-projection'
 
@@ -110,7 +111,11 @@ export type GpxImportFileInput = {
 }
 
 /** Store records carry imported_at, which tells a newly created track from an existing one [DON-319]. */
-export type GpxImportResult = Pick<GpxTrackImport, 'id'> & { readonly imported_at?: string }
+export type GpxImportResult = Pick<GpxTrackImport, 'id'> & {
+  readonly imported_at?: string
+  readonly positionGapCount?: number
+  readonly metadata_json?: string | null
+}
 
 type PathImportSource = { readonly skipRetiredSources: boolean }
 
@@ -1206,10 +1211,10 @@ export async function startGpxRuntime(
         ...state,
         mapImports: state.imports,
         mapImportTotal: state.imports.length,
-        mapCoverageNotice: describeListPageMapCoverage(
+        mapCoverageNotice: describeGpxGaps(state.imports, describeListPageMapCoverage(
           state.imports.length,
           state.hasMoreImports || state.importPageNumber > 1,
-        ),
+        )),
       }
     }
     dependencies.applyRuntime(state)

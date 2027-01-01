@@ -3,6 +3,7 @@ const fsSync = require('node:fs')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
 const { readBoundedGpxSource } = require('./gpx-source-reader.cjs')
+const { createSavedGpxMapReader } = require('./gpx-saved-map.cjs')
 const { canTrustGpxStatFingerprint } = require('./gpx-watched-fingerprint.cjs')
 const { normalizeMarkerGridReference, retainMarkerGridReference } = require('../shared/marker-grid-reference.mjs')
 
@@ -555,6 +556,7 @@ function normalizeCoverageChunkReadInput(value) {
  */
 function createElectronMissionStore(options) {
   const databasePath = path.join(options.userDataPath, DATABASE_FILE_NAME)
+  const verifyGpxMapPage = createSavedGpxMapReader(databasePath)
   const backupPath = path.join(options.userDataPath, BACKUP_FILE_NAME)
   const archiveDirectory = path.join(options.userDataPath, ARCHIVE_DIRECTORY_NAME)
   const ingestAnomalyOutboxDirectory = path.join(
@@ -3096,10 +3098,10 @@ function createElectronMissionStore(options) {
       input?.missionId,
       () => listGpxImportProjectionPage(db, input),
     ),
-    listGpxMapProjectionPage: async (input) => readLiveMissionReviewFacet(
-      input?.missionId,
-      () => listGpxMapProjectionPage(db, input),
-    ),
+    listGpxMapProjectionPage: async (input) => {
+      const page = readLiveMissionReviewFacet(input?.missionId, () => listGpxMapProjectionPage(db, input))
+      return trackLiveMissionReviewRead(input.missionId, () => verifyGpxMapPage(page))
+    },
     listGpxImportRevisionPage: async (input) =>
       listGpxImportRevisionProjectionPage(db, input),
     listGpxImportIssues: async (input) => listGpxImportIssues(db, input),

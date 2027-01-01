@@ -62,6 +62,27 @@ export function describeListPageMapCoverage(shown: number, hasOtherPages: boolea
     + 'other pages are not drawn in this runtime. Every track is still listed in the GPX panel.'
 }
 
+/** Counts only exclusions affecting positions, not missing times or elevations. */
+export function hasGpxPositionGap(entry: { readonly positionGapCount?: number; readonly metadata_json?: string | null }): boolean {
+  if (entry.positionGapCount !== undefined) return entry.positionGapCount > 0
+  if (!entry.metadata_json) return false
+  try {
+    const metadata = JSON.parse(entry.metadata_json) as { positionGapCount?: number } | null
+    return (metadata?.positionGapCount ?? 0) > 0
+  } catch {
+    return false
+  }
+}
+
+/** Keeps the safety warning visible even when the map also omits whole files. */
+export function describeGpxGaps(entries: readonly GpxTrackImport[], notice: string | null): string | null {
+  const gaps = entries.some(hasGpxPositionGap)
+  const unchecked = entries.some(entry => entry.positionUnverified)
+  if (!gaps && !unchecked) return notice
+  const reason = gaps && unchecked ? 'GPX gaps and unverified tracks' : gaps ? 'GPX gaps' : 'Unverified GPX tracks'
+  return `${reason}. Do not assume coverage. ` + (notice ?? 'Check affected tracks in the GPX panel.')
+}
+
 /**
  * Notice for a failed map refresh [M-87]. The operational warning comes first, because the map notice shows only
  * two lines (DON-369); the technical reason follows and is read in full from the notice's title.
@@ -77,7 +98,7 @@ export function describeGpxMapRefreshFailure(shown: number, reason: string): str
  */
 export function describeGpxMapCoverage(projection: GpxMapProjection): string | null {
   const drawn = projection.entries.length
-  if (drawn >= projection.totalActive && projection.undrawn.length === 0 && !projection.truncated) return null
+  if (drawn >= projection.totalActive && projection.undrawn.length === 0 && !projection.truncated) return describeGpxGaps(projection.entries, null)
   const parts = [`Map shows ${drawn} of ${projection.totalActive} imported GPX tracks.`]
   if (projection.undrawn.length > 0) {
     const names = projection.undrawn.slice(0, 3).map((track) => track.display_name).join(', ')
@@ -88,5 +109,5 @@ export function describeGpxMapCoverage(projection: GpxMapProjection): string | n
     parts.push('The map draws at most 512 tracks; retire tracks you no longer need to draw the rest.')
   }
   parts.push('Every track is still listed in the GPX panel.')
-  return parts.join(' ')
+  return describeGpxGaps(projection.entries, parts.join(' '))
 }
