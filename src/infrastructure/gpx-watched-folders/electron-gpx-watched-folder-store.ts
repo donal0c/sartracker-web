@@ -7,6 +7,7 @@ import type { GpxWatchedFolderStoreBoundary } from '../../features/gpx/start-gpx
  */
 export function createElectronGpxWatchedFolderStore(): GpxWatchedFolderStoreBoundary {
   return {
+    readGpxSources: (...args) => getBridge().readGpxSources(...args),
     loadWatchedFolders: async (missionId) => {
       const saved = await getBridge().loadWatchedGpxFolders(missionId)
       return { ...saved, warning: saved.warning ?? null }

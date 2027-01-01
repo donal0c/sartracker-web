@@ -4,6 +4,144 @@ import { startGpxRuntime } from '../../src/features/gpx/start-gpx-runtime'
 import type { GpxTrackImport } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 describe('startGpxRuntime', () => {
+  it('retries a stale map independently of unreadable status without losing the selected session copy', async () => {
+    const applyRuntime = vi.fn()
+    const listGpxMapProjectionPage = vi.fn().mockResolvedValue({
+      entries: [], totalActive: 2, filtered: 2, undrawn: [], nextCursor: null, truncated: false,
+    })
+    const readGpxSources = vi.fn().mockResolvedValueOnce({ version: 'a', statusUnavailable: true, missingGpxIds: [],
+      gpxSourceWarning: 'GPX status requires a newer release.' }).mockResolvedValue({ version: 'a' })
+    const runtime = await startGpxRuntime({ applyRuntime,
+      gpxStore: { listGpxImports: vi.fn().mockResolvedValue([]), deleteGpxImport: vi.fn(),
+        upsertGpxImport: vi.fn(), listGpxMapProjectionPage },
+      watchedFolderStore: { loadWatchedFolders: vi.fn().mockResolvedValue({ paths: [] }), saveWatchedFolders: vi.fn(), readGpxSources },
+    })
+    await runtime.refreshMission('m')
+    listGpxMapProjectionPage.mockRejectedValueOnce(new Error('Busy'))
+    await runtime.selectTracks!('m', [], [], ['saved'])
+    expect(applyRuntime.mock.lastCall?.[0].mapCountScope).toBe('stale')
+    listGpxMapProjectionPage.mockClear()
+    const receipt = await runtime.rescanWatchedDirectories(undefined, 'manual')
+    expect(listGpxMapProjectionPage).toHaveBeenCalledOnce()
+    expect(receipt.mapRetry).toBe('refreshed')
+    expect(receipt.areaIncomplete).toBeFalsy()
+    expect(readGpxSources).toHaveBeenCalledOnce()
+    expect(applyRuntime.mock.lastCall?.[0].savedCopies).toEqual(['saved'])
+  })
+
+  it('allows only selected saved copies with unreadable status, with no inheritance on reopen', async () => {
+    const applyRuntime = vi.fn()
+    const listGpxMapProjectionPage = vi.fn().mockResolvedValue({
+      entries: [], totalActive: 2, filtered: 2, undrawn: [], nextCursor: null, truncated: false,
+    })
+    const runtime = await startGpxRuntime({ applyRuntime,
+      gpxStore: { listGpxImports: vi.fn().mockResolvedValue([]), deleteGpxImport: vi.fn(),
+        upsertGpxImport: vi.fn(), listGpxMapProjectionPage },
+      watchedFolderStore: { loadWatchedFolders: vi.fn().mockResolvedValue({ paths: [] }), saveWatchedFolders: vi.fn(),
+        readGpxSources: vi.fn().mockResolvedValue({ version: 'a', statusUnavailable: true, missingGpxIds: [],
+          gpxSourceWarning: 'GPX status requires a newer release.' }) },
+    })
+    const selected = () => JSON.parse(listGpxMapProjectionPage.mock.lastCall?.[0].selection ?? '{}')
+    await runtime.refreshMission('m')
+    expect(selected()).toEqual({ only: true, ids: [], days: [] })
+    await runtime.selectTracks!('m', [], ['Monday'], ['saved'])
+    expect(selected()).toEqual({ only: true, ids: ['saved'], days: ['Monday'] })
+    await runtime.selectTracks!('m', ['saved'], ['Monday'])
+    expect(selected()).toEqual({ only: true, ids: [], days: ['Monday'] })
+    await runtime.refreshMission(null)
+    await runtime.refreshMission('m')
+    expect(selected()).toEqual({ only: true, ids: [], days: [] })
+  })
+
+  it('holds a day selection during opening until the first source snapshot, then draws exactly once', async () => {
+    let finish!: () => void
+    const readGpxSources = vi.fn(() => new Promise<{ version: string }>(resolve => {
+      finish = () => resolve({ version: 'a' })
+    }))
+    const listGpxMapProjectionPage = vi.fn().mockResolvedValue({
+      entries: [], totalActive: 1, filtered: 1, undrawn: [], nextCursor: null, truncated: false,
+    })
+    const applyRuntime = vi.fn()
+    const runtime = await startGpxRuntime({
+      gpxStore: { listGpxImports: vi.fn().mockResolvedValue([]), deleteGpxImport: vi.fn(),
+        upsertGpxImport: vi.fn(), listGpxMapProjectionPage },
+      watchedFolderStore: { loadWatchedFolders: vi.fn().mockResolvedValue({ paths: [] }), saveWatchedFolders: vi.fn(),
+        readGpxSources },
+      applyRuntime,
+    })
+    const opening = runtime.refreshMission('a')
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    expect(applyRuntime.mock.lastCall?.[0].gpxSources).toBeUndefined()
+    await runtime.selectTracks!('a', [], ['Monday'])
+    expect(listGpxMapProjectionPage).not.toHaveBeenCalled()
+    finish()
+    await opening
+    expect(listGpxMapProjectionPage).toHaveBeenCalledExactlyOnceWith({
+      missionId: 'a', selection: JSON.stringify({ ids: [], days: ['Monday'] }),
+    })
+  })
+
+  it('excludes missing evidence from the first read on reopen and retries a failed filter without leaking hidden tracks', async () => {
+    const applyRuntime = vi.fn()
+    const entries = [{ id: 'one', mission_id: 'a' }, { id: 'two', mission_id: 'a' }]
+    const listGpxMapProjectionPage = vi.fn().mockImplementation(async ({ selection }: { selection?: string }) => {
+      const ids = selection ? JSON.parse(selection).ids : []
+      return { entries: entries.filter(row => !ids.includes(row.id)), totalActive: 2, filtered: ids.length,
+        undrawn: [], nextCursor: null, truncated: false }
+    })
+    const runtime = await startGpxRuntime({
+      gpxStore: { listGpxImports: vi.fn().mockResolvedValue([]), deleteGpxImport: vi.fn(),
+        upsertGpxImport: vi.fn(), listGpxMapProjectionPage },
+      watchedFolderStore: { loadWatchedFolders: vi.fn().mockResolvedValue({ paths: [] }), saveWatchedFolders: vi.fn(),
+        readGpxSources: vi.fn().mockResolvedValue({ version: 'a', missingGpxIds: ['one'] }) },
+      applyRuntime,
+    })
+    const last = () => applyRuntime.mock.lastCall?.[0]
+    for (const id of ['a','b','a']) await runtime.refreshMission(id)
+    expect(listGpxMapProjectionPage.mock.calls.map(([input]) => input.selection)).toEqual(
+      Array(3).fill(JSON.stringify({ ids: ['one'], days: [] })))
+    listGpxMapProjectionPage.mockRejectedValueOnce(new Error('Busy'))
+    await runtime.selectTracks!('a', ['two'], [])
+    expect(last()).toMatchObject({ mapImports: [], mapCountScope: 'stale', mapFiltered: 2 })
+    expect(last().mapCoverageNotice).toContain('Selection unconfirmed')
+    listGpxMapProjectionPage.mockRejectedValueOnce(new Error('Busy'))
+    await runtime.selectTracks!('a', [], [])
+    expect(last()).toMatchObject({ mapImports: [], mapCountScope: 'stale' })
+    await runtime.selectTracks!('a', [], [])
+    expect(last()).toMatchObject({ mapImports: [entries[1]], mapCountScope: 'mission', mapFiltered: 1 })
+  })
+
+  it('filters before reading a page, ignores stale replies, avoids unchanged redraws and resets on reopen', async () => {
+    const applyRuntime = vi.fn()
+    const active = { entries: [{ id: 'm1', mission_id: 'a', outing_id: 'earlier' }], totalActive: 1,
+      undrawn: [], nextCursor: null, truncated: false }
+    const excluded = { ...active, entries: [], filtered: 1 }
+    const listGpxMapProjectionPage = vi.fn().mockResolvedValue(active)
+    const runtime = await startGpxRuntime({
+      gpxStore: { listGpxImports: vi.fn().mockResolvedValue([]), deleteGpxImport: vi.fn(),
+        upsertGpxImport: vi.fn(), listGpxMapProjectionPage },
+      applyRuntime,
+    })
+    await runtime.refreshMission('a')
+    let release!: () => void
+    listGpxMapProjectionPage.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(active) }))
+    const previous = runtime.selectTracks!('a', [], ['earlier'])
+    expect(applyRuntime.mock.lastCall?.[0].mapImports).toEqual([])
+    const omitted = ['m1']
+    listGpxMapProjectionPage.mockResolvedValueOnce(excluded)
+    await runtime.selectTracks!('a', omitted, [])
+    expect(JSON.parse(listGpxMapProjectionPage.mock.lastCall?.[0].selection)).toEqual({ days: [], ids: ['m1'] })
+    release()
+    await previous
+    await runtime.selectTracks!('a', omitted, [])
+    expect(listGpxMapProjectionPage).toHaveBeenCalledTimes(3)
+    expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ mapImports: [], mapFiltered: 1, omittedTracks: omitted })
+    await runtime.refreshMission(null)
+    await runtime.refreshMission('a')
+    expect(listGpxMapProjectionPage.mock.lastCall?.[0]).toEqual({ missionId: 'a' })
+    expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ omittedTracks: [], mapImports: active.entries })
+  })
+
   it('rejects a stale restore selection and never refreshes the previous mission [DON-323]', async () => {
     let finish!: () => void
     const restoreGpxImport = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))

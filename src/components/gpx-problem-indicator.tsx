@@ -11,12 +11,14 @@ export function GpxProblemIndicator(props: { readonly onOpenGpx: () => void }) {
   const actionResults = useGpxStore((state) => state.actionResults)
   const activeMissionId = useGpxStore((state) => state.activeMissionId)
   const areaWarning = useGpxStore(state => state.areaScanWarning)
+  const sourceWarning = useGpxStore(state => state.gpxSourceWarning)
   const problems = actionResults.filter((entry) => entry.unseen)
   const [first] = problems
-  if (first === undefined && !areaWarning) return null
+  if (first === undefined && !areaWarning && !sourceWarning) return null
 
-  const where = areaWarning && !first && areaWarning === FIRST_SCAN ? 'Checking GPX subfolders. Tracks may be missing.'
-    : areaWarning ? 'GPX area scan needs attention.' + (first ? ' Other GPX problems.' : '') : first && problems.length === 1
+  const where = areaWarning === FIRST_SCAN && !first && !sourceWarning ? 'Checking GPX subfolders. Tracks may be missing.'
+    : areaWarning || sourceWarning ? (sourceWarning ? areaWarning ? 'GPX files and area scan need attention.' : 'GPX files need attention.'
+      : 'GPX area scan needs attention.') + (first ? ' Other GPX problems.' : '') : first && problems.length === 1
     ? `GPX PROBLEM in ${describeMission(first, activeMissionId)}.`
     : `GPX PROBLEMS in ${problems.length} missions.`
   return (

@@ -90,6 +90,111 @@ function heldMapStore() {
 }
 
 describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
+  it('keeps restored records active when another file changes colour during the read', async () => {
+    const row = storedImport('other')
+    const source = { displayName: 'saved', revision: 1, outingId: null, paths: ['/saved.gpx'],
+      canonicalPath: '/saved.gpx', retired: true, missingPaths: [] }
+    const readGpxSources = vi.fn().mockResolvedValue({ version: 'a', gpxSources: { saved: source } })
+    const applyRuntime = vi.fn()
+    const controller = await startGpxRuntime({ applyRuntime,
+      gpxStore: pagedStore([row], { importGpxEvidencePaths: vi.fn(),
+        updateGpxImportPresentation: vi.fn().mockResolvedValue(row) }),
+      watchedFolderStore: { readGpxSources, loadWatchedFolders: vi.fn().mockResolvedValue({ paths: ['/watch'] }),
+        saveWatchedFolders: vi.fn() },
+      watchSource: { listDirectoryFiles: vi.fn(), listWatchedDirectoryPaths: vi.fn().mockResolvedValue({ paths: [], omittedCount: 0 }) },
+    })
+    await controller.refreshMission(row.mission_id)
+    let release!: () => void
+    readGpxSources.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ version: 'b', gpxSources: { saved: { ...source, retired: false } } })
+    }))
+    const scan = controller.rescanWatchedDirectories()
+    await vi.waitFor(() => expect(release).toBeDefined())
+    await controller.updateImportColor(row, '#F032E6')
+    release()
+    await scan
+    expect(lastRuntime(applyRuntime).gpxSources?.saved?.retired).toBe(false)
+  })
+
+  it('retires immediately without a stale scan reactivating the source or locking groups', async () => {
+    const row = storedImport('retiring')
+    const source = { displayName: 'retiring', revision: 1, outingId: null, paths: [row.source_path],
+      canonicalPath: row.source_path, retired: false, missingPaths: [] }
+    const snapshot = { version: 'a', gpxSources: { retiring: source } }
+    const readGpxSources = vi.fn().mockResolvedValueOnce(snapshot).mockResolvedValue({
+      version: 'b', gpxSources: { retiring: { ...source, retired: true } },
+    })
+    const applyRuntime = vi.fn()
+    const store = pagedStore([row], { importGpxEvidencePaths: vi.fn() })
+    const controller = await startGpxRuntime({ applyRuntime, gpxStore: store,
+      watchedFolderStore: { readGpxSources, loadWatchedFolders: vi.fn().mockResolvedValue({ paths: ['/watch'] }),
+        saveWatchedFolders: vi.fn() },
+      watchSource: { listDirectoryFiles: vi.fn(), listWatchedDirectoryPaths: vi.fn().mockResolvedValue({ paths: [], omittedCount: 0 }) },
+    })
+    await controller.refreshMission(row.mission_id)
+    let release!: () => void
+    readGpxSources.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ...snapshot, version: 'late' })
+    }))
+    const scan = controller.rescanWatchedDirectories()
+    await vi.waitFor(() => expect(release).toBeDefined())
+    store.listGpxMapProjectionPage.mockResolvedValue({ entries: [], nextCursor: null, totalActive: 0, truncated: false })
+    let done = false
+    const retire = controller.deleteImport(row).then(() => { done = true })
+    try {
+      await vi.waitFor(() => expect(done).toBe(true), { timeout: 200 })
+      expect(lastRuntime(applyRuntime).gpxSources?.retiring?.retired).toBe(true)
+    } finally { release(); await Promise.all([scan, retire]) }
+    expect(lastRuntime(applyRuntime)).toMatchObject({ gpxSourceWarning: null, mapImports: [], imports: [] })
+    expect(applyRuntime.mock.calls.filter(([state]) => state.gpxSources?.retiring && !state.imports.length)
+      .every(([state]) => state.gpxSources.retiring.retired)).toBe(true)
+  })
+
+  it('updates colour, outing and the filtered map before a slow folder check finishes', async () => {
+    const row = storedImport('t')
+    const source = { displayName: 't', revision: 1, outingId: null, paths: [row.source_path],
+      canonicalPath: row.source_path, retired: false, missingPaths: [] }
+    let updated = row
+    const snapshot = () => ({ version: String(updated.revision_sequence),
+      gpxSources: { t: { ...source, revision: updated.revision_sequence, outingId: updated.outing_id ?? null } } })
+    const readGpxSources = vi.fn().mockImplementation(async () => snapshot())
+    const applyRuntime = vi.fn()
+    const controller = await startGpxRuntime({
+      applyRuntime, watchedFolderStore: { readGpxSources, loadWatchedFolders: vi.fn().mockResolvedValue({ paths: ['/watch'] }),
+        saveWatchedFolders: vi.fn() },
+      watchSource: { listDirectoryFiles: vi.fn(), listWatchedDirectoryPaths: vi.fn().mockResolvedValue({ paths: [], omittedCount: 0 }) },
+      gpxStore: pagedStore([row], {
+        importGpxEvidencePaths: vi.fn(),
+        updateGpxImportPresentation: vi.fn().mockImplementation(async input => (updated = { ...updated, metadata_json: input.metadata_json })),
+        assignGpxImportToOuting: vi.fn().mockImplementation(async () => (updated = { ...updated, revision_sequence: 2, outing_id: 'Monday' })),
+        listGpxMapProjectionPage: vi.fn().mockImplementation(async () => ({
+          entries: updated.outing_id ? [] : [updated], filtered: updated.outing_id ? 1 : 0,
+          undrawn: [], nextCursor: null, totalActive: 1, truncated: false,
+        })),
+      }),
+    })
+    await controller.refreshMission(row.mission_id)
+    await controller.selectTracks!(row.mission_id, [], ['Monday'])
+    let release!: () => void
+    readGpxSources.mockImplementationOnce(() => new Promise(resolve => {
+      const old = snapshot()
+      release = () => resolve({ ...old, version: 'late' })
+    }))
+    const scan = controller.rescanWatchedDirectories()
+    await vi.waitFor(() => expect(release).toBeDefined())
+    let saved = false
+    const edits = controller.updateImportColor(row, '#F032E6').then(async () => {
+      await controller.assignImportToOuting(updated, 'Monday')
+      saved = true
+    })
+    try {
+      await vi.waitFor(() => expect(saved).toBe(true), { timeout: 200 })
+      expect(lastRuntime(applyRuntime)).toMatchObject({ mapImports: [], imports: [{ outing_id: 'Monday' }],
+        gpxSources: { t: { outingId: 'Monday' } } })
+    } finally { release(); await Promise.all([scan, edits]) }
+    expect(lastRuntime(applyRuntime).gpxSources?.t?.outingId).toBe('Monday')
+  })
+
   it('draws every active import, not only the visible list page [M-87]', async () => {
     const applyRuntime = vi.fn()
     const controller = await startGpxRuntime({ gpxStore: pagedStore(thirty), applyRuntime })

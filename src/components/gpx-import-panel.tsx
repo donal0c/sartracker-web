@@ -17,7 +17,7 @@ import {
   type GpxActionRequest,
   type GpxActionResult,
 } from '../features/gpx/gpx-store'
-import type { GpxImportOperationFailure, GpxImportOperationResult } from '../features/gpx/start-gpx-runtime'
+import type { GpxImportOperationResult } from '../features/gpx/start-gpx-runtime'
 import type { GpxTrackImport } from '../infrastructure/mission-store/tauri-mission-store'
 import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../lib/desktop-runtime'
@@ -37,6 +37,9 @@ const gpxImportSource = createDesktopGpxImportSource()
 
 // Keep the main panel synchronous. Only load the optional folder editor on
 // deliberate opening, with reserved space so Helicopters stays put (DON-355).
+const GpxGroups = lazy(() => import('./gpx-groups').catch(() => ({
+  default: () => <p role="alert">Cannot load GPX groups. Restart when safe.</p>,
+})))
 const GpxAreaFolders = lazy(async () => {
   try {
     return { default: (await import('./gpx-area-folders')).GpxAreaFolders }
@@ -55,19 +58,29 @@ export function GpxImportPanel() {
   const imports = useGpxStore((state) => state.imports)
   const mapImports = useGpxStore((state) => state.mapImports)
   const mapImportTotal = useGpxStore((state) => state.mapImportTotal)
+  const filtered = useGpxStore(state => state.mapFiltered ?? 0)
+  const omitted = useGpxStore(state => state.omittedTracks)
+  const days = useGpxStore(state => state.omittedDays)
+  const missing = useGpxStore(state => state.missingGpxIds)
+  const copies = useGpxStore(state => state.savedCopies)
   const mapCountScope = useGpxStore((state) => state.mapCountScope)
   const outings = useGpxStore((state) => state.outings)
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
   const activeTree = useGpxStore(state => state.areaRoot)
   const scanWarning = useGpxStore(state => state.areaScanWarning)
+  const sourceWarning = useGpxStore(state => state.gpxSourceWarning)
+  const held = useGpxStore(state => state.statusUnavailable ? null : state.heldGpxIds)
+  const uncertain = (id: string) => held === null || held?.includes(id)
   const [foldersOpen, setFoldersOpen] = useState(false)
+  const [groupsOpen, setGroupsOpen] = useState(false)
   const [chosenRoot, setChosenRoot] = useState<{ mission: string; path: string; group: typeof groupGpxPage } | null>(null)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const areaRoot = foldersOpen && chosenRoot?.mission === activeMissionId && openMissionId === activeMissionId
     && watchedDirectories.includes(chosenRoot.path) ? chosenRoot.path : null
   const groupedImports = useMemo(() => areaRoot && chosenRoot ? chosenRoot.group(imports, areaRoot)
     : imports.map(entry => ({ entry, heading: undefined })), [imports, areaRoot, chosenRoot])
-  const retryMapOnly = watchedDirectories.length === 0 && mapCountScope === 'stale'
+  const retryMapOnly = watchedDirectories.length === 0 &&
+    mapCountScope === 'stale'
   const watchNotice = useGpxStore((state) => state.watchNotice)
   const gpxGroupVisibility = useLayerVisibilityStore((state) => state.groupVisibility)
   const hiddenGpxImportIds = useLayerVisibilityStore((state) => state.hiddenGpxImportIds)
@@ -107,7 +120,7 @@ export function GpxImportPanel() {
       const onMap = mapImports.filter((entry) =>
         describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds) === 'on_map').length
       const hidden = mapImports.length - onMap
-      const notDrawn = Math.max(0, mapImportTotal - mapImports.length)
+      const notDrawn = Math.max(0, mapImportTotal - mapImports.length - filtered)
       const paged = hasMoreImports || importPageNumber > 1
       const page = `Page ${importPageNumber} · ${imports.length} track${imports.length === 1 ? '' : 's'} on this page`
       const watched = `${watchedDirectories.length} watched`
@@ -116,9 +129,9 @@ export function GpxImportPanel() {
       const total = mapCountScope === 'mission' && (paged || mapImportTotal !== imports.length)
         ? `${mapImportTotal} active track${mapImportTotal === 1 ? '' : 's'}`
         : paged ? 'This page' : `${imports.length} listed`
-      return `${total} · ${onMap} on map${hidden > 0 ? `, ${hidden} hidden in Layers` : ''}${notDrawn > 0 ? `, ${notDrawn} not drawn` : ''}${paged ? ` · ${page}` : ''} · ${watched}`
+      return `${total} · ${onMap} on map${hidden > 0 ? `, ${hidden} hidden in Layers` : ''}${filtered ? `, ${filtered} filtered or missing` : ''}${notDrawn > 0 ? `, ${notDrawn} not drawn` : ''}${paged ? ` · ${page}` : ''} · ${watched}`
     },
-    [gpxGroupVisibility, hasMoreImports, hiddenGpxImportIds, importPageNumber, imports.length, mapCountScope, mapImportTotal, mapImports, watchedDirectories.length],
+    [filtered, gpxGroupVisibility, hasMoreImports, hiddenGpxImportIds, importPageNumber, imports.length, mapCountScope, mapImportTotal, mapImports, watchedDirectories.length],
   )
 
   return (
@@ -196,6 +209,7 @@ export function GpxImportPanel() {
         </p>
       ) : null}
       {scanWarning && <p className="mt-3 text-sm font-semibold text-rose-300" role="alert" data-testid="gpx-area-warning">{scanWarning}</p>}
+      {sourceWarning && <p className="mt-3 text-sm font-semibold text-rose-300 break-words" role="alert" data-testid="gpx-source-warning">{sourceWarning}</p>}
       {watchNotice !== null ? (
         <p
           className={`mt-3 text-sm ${watchNotice.tone === 'problem' ? 'font-semibold text-rose-300' : 'text-emerald-300'}`}
@@ -319,6 +333,15 @@ export function GpxImportPanel() {
             </div>}
           </div>
         )}
+        {controller?.areaLinks && activeMissionId && activeMissionId === openMissionId && <div>
+          <button type="button" className="rounded border border-stone-500 px-2 py-1 text-xs font-semibold" aria-expanded={groupsOpen}
+            onClick={() => setGroupsOpen(!groupsOpen)}>GPX groups and days</button>
+          {groupsOpen && <div className="h-80 overflow-y-auto">
+            <Suspense fallback={<p role="status">Opening GPX groups…</p>}>
+              <GpxGroups key={activeMissionId} missionId={activeMissionId} />
+            </Suspense>
+          </div>}
+        </div>}
         <PanelList
           emptyMessage="No GPX tracks imported. Use the buttons above to import files or folders."
           items={groupedImports.map(({ entry, heading }) => ({
@@ -336,7 +359,13 @@ export function GpxImportPanel() {
             actionLabel: 'Retire',
             onAction: () => void handleDeleteImport(entry),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
-            mapWarning: gpxProjectionWarning(entry, mapById.get(entry.id), mapCountScope),
+            savedCopy: copies?.includes(entry.id) ? uncertain(entry.id) ? 'Unverified' : 'Files missing' : '',
+            mapWarning: uncertain(entry.id) && !copies?.includes(entry.id) ? 'Unverified. Off map. Check GPX groups.'
+              : missing?.includes(entry.id) && !copies?.includes(entry.id)
+              ? 'Files missing. Hidden until verified or a saved copy is selected.'
+              : entry.outing_id && days?.includes(entry.outing_id) ? 'Day hidden in Layers.'
+                : omitted?.includes(entry.id) ? 'Filtered in GPX groups.'
+                  : gpxProjectionWarning(entry, mapById.get(entry.id), mapCountScope),
             positionGap: hasGpxPositionGap(entry) || hasGpxPositionGap(mapById.get(entry.id) ?? {}),
             unverified: mapById.get(entry.id)?.positionUnverified === true,
             onShowOnMap: () => revealGpxImportOnMap(entry.id, entry.mission_id),
@@ -394,7 +423,7 @@ export function GpxImportPanel() {
       const paths = await gpxImportSource.chooseFilePaths()
       if (paths.length === 0) return
       if (hasMissionChanged(missionAtRequest)) {
-        recordGpxActionResult(request, describeImportResult({ outcome: 'stale', imports: [] }, 'GPX import'))
+        recordGpxActionResult(request, await describeImportResult({ outcome: 'stale', imports: [] }, 'GPX import'))
         return
       }
       const startedAt = operationStart()
@@ -402,7 +431,7 @@ export function GpxImportPanel() {
         ? await controller.importPaths(paths)
         : await importFilesForMission(paths, missionAtRequest)
       revealNewGpxImportsOnMap(result, startedAt, missionAtRequest)
-      recordGpxActionResult(request, describeImportResult(result, 'GPX import'))
+      recordGpxActionResult(request, await describeImportResult(result, 'GPX import'))
     } catch (error) {
       recordGpxActionResult(request, problem(`GPX import failed: ${toErrorMessage(error)}`))
     }
@@ -419,7 +448,7 @@ export function GpxImportPanel() {
       const directoryPath = await gpxImportSource.chooseDirectoryPath()
       if (directoryPath === null) return
       if (hasMissionChanged(missionAtRequest)) {
-        recordGpxActionResult(request, describeImportResult({ outcome: 'stale', imports: [] }, `GPX folder ${directoryPath}`))
+        recordGpxActionResult(request, await describeImportResult({ outcome: 'stale', imports: [] }, `GPX folder ${directoryPath}`))
         return
       }
       let result: GpxImportOperationResult
@@ -433,7 +462,7 @@ export function GpxImportPanel() {
           : await controller.importFiles(files)
       }
       revealNewGpxImportsOnMap(result, startedAt, missionAtRequest)
-      recordGpxActionResult(request, describeImportResult(result, `GPX folder ${directoryPath}`))
+      recordGpxActionResult(request, await describeImportResult(result, `GPX folder ${directoryPath}`))
     } catch (error) {
       recordGpxActionResult(request, problem(`GPX folder import failed: ${toErrorMessage(error)}`))
     }
@@ -444,7 +473,7 @@ export function GpxImportPanel() {
     const startedAt = operationStart()
     const result = await controller.addWatchedDirectory(path)
     revealNewGpxImportsOnMap(result, startedAt, request.missionId)
-    recordGpxActionResult(request, describeImportResult(result, 'Watching ' + path))
+    recordGpxActionResult(request, await describeImportResult(result, 'Watching ' + path))
   }
 
   async function handleWatchFolder(): Promise<void> {
@@ -458,7 +487,7 @@ export function GpxImportPanel() {
       const directoryPath = await gpxImportSource.chooseDirectoryPath()
       if (directoryPath === null) return
       if (hasMissionChanged(missionAtRequest)) {
-        recordGpxActionResult(request, describeImportResult({ outcome: 'stale', imports: [] }, `Watching ${directoryPath}`))
+        recordGpxActionResult(request, await describeImportResult({ outcome: 'stale', imports: [] }, `Watching ${directoryPath}`))
         return
       }
       await watchPath(directoryPath, request)
@@ -486,12 +515,7 @@ export function GpxImportPanel() {
       }
       const result = await controller.rescanWatchedDirectories(reveal, 'manual')
       reveal(result)
-      const receipt = describeImportResult(result, 'Rescan')
-      const prefix = retryMapOnly && result.outcome === 'empty' ? '' : receipt.message + ' '
-      recordGpxActionResult(request, result.mapRetry === 'failed'
-        ? problem(prefix + 'Map not refreshed. Check the map warning and retry.')
-        : result.mapRetry === 'pending' ? problem(prefix + 'Map refresh still pending.')
-        : retryMapOnly && result.mapRetry === 'refreshed' ? done('GPX map refreshed.') : receipt)
+      recordGpxActionResult(request, await describeImportResult(result, 'Rescan', retryMapOnly))
     } catch (error) {
       recordGpxActionResult(request, problem(`Rescan failed: ${toErrorMessage(error)}`))
     }
@@ -612,67 +636,11 @@ function problem(message: string): GpxActionOutcome {
 }
 
 /** Gives an import result its words and tone; anything left out or not run is a problem, never a success. */
-function describeImportResult(result: GpxImportOperationResult, context: string): GpxActionOutcome {
-  const skipped = [
-    result.unchangedCount && `${result.unchangedCount} unchanged`,
-    result.retiredCount && `${result.retiredCount} retired`,
-  ].filter(Boolean)
-  const detail = result.areaIncomplete && !result.imports.length && !result.failures?.length
-    ? '' : describeImportOutcome(result, context)
-  const message = (result.areaIncomplete ? 'Area scan incomplete. ' : '') + detail + (skipped.length ? ` Skipped ${skipped.join(', ')}.` : '')
-    + (result.retiredIssueCount
-      ? ` ${result.retiredIssueCount} retired file${result.retiredIssueCount === 1 ? ' is' : 's are'} still changed or unreadable. Check retained import issues.`
-      : '')
-  if (result.outcome === 'imported' && result.imports.some(hasGpxPositionGap)) {
-    return problem(`${message} GPX gaps. Points with no fix or invalid coordinates were excluded. Check the original tracks.`)
-  }
-  const succeeded = !result.areaIncomplete && !result.retiredIssueCount && (result.outcome === 'empty'
-    || (result.outcome === 'imported' && (result.failures?.length ?? 0) === 0))
-  return (succeeded ? done : problem)(message)
-}
-
-/** Produces an operator-facing sentence for each explicit import outcome. */
-function describeImportOutcome(result: GpxImportOperationResult, context: string): string {
-  switch (result.outcome) {
-    case 'imported': {
-      const tracks = new Set(result.imports.map(entry => entry.id)).size
-      const duplicates = result.imports.filter(entry => entry.duplicate).length
-      const restored = result.imports.filter(entry => entry.restored).length
-      const details = [
-        (result.imports.length > 1 || duplicates) && `${tracks} distinct track${tracks === 1 ? '' : 's'}`,
-        duplicates && `${duplicates} duplicate${duplicates === 1 ? '' : 's'}`,
-        restored && `${restored} restored from retired tracks`,
-      ].filter(Boolean)
-      const imported = `${result.imports.length} GPX file${result.imports.length === 1 ? '' : 's'}`
-        + (details.length ? ` (${details.join(', ')})` : '')
-      const failureSuffix = result.failures === undefined || result.failures.length === 0
-        ? ''
-        : ` ${result.failures.length} file${result.failures.length === 1 ? '' : 's'} failed: ${nameFailures(result.failures)}`
-      if (context === 'GPX import') return `Imported ${imported}.${failureSuffix}`
-      if (context === 'Rescan') return `Rescan imported ${imported}.${failureSuffix}`
-      if (context.startsWith('Watching ')) return `${context}. Imported ${imported}.${failureSuffix}`
-      return `${context} imported ${imported}.${failureSuffix}`
-    }
-    case 'empty':
-      return `${context} found no new GPX files.`
-    case 'refused':
-      return `${context} was deferred because another GPX import is in progress. Retry after it finishes.`
-    case 'stale':
-      return `${context} was not applied because the active mission changed. Select the files or folder again.`
-    case 'failed': {
-      const failures = result.failures ?? []
-      return failures.length === 0
-        ? `${context} could not import the selected GPX files.`
-        : `${context} could not import ${failures.length} GPX file${failures.length === 1 ? '' : 's'}: ${nameFailures(failures)}`
-    }
-  }
-}
-
-/** Names the first failed files and why, so the message is complete in whichever mission it is read [DON-528]. */
-function nameFailures(failures: readonly GpxImportOperationFailure[]): string {
-  const named = failures.slice(0, 3).map((failure) => `${failure.fileName}: ${failure.reason.replace(/\.+$/u, '')}`)
-  const more = failures.length - named.length
-  return `${[...named, ...(more > 0 ? [`and ${more} more`] : [])].join('; ')}.`
+async function describeImportResult(result: GpxImportOperationResult, context: string, retryMapOnly = false): Promise<GpxActionOutcome> {
+  // Only deliberate import actions need detailed receipts. Never describe a completed write as failed.
+  const receipt = await import('../features/gpx/describe-import-outcome').catch(() => null)
+  if (!receipt) return problem('GPX result unavailable. Check tracks and import issues before retrying.')
+  return receipt.describeImportResult(result, context, retryMapOnly)
 }
 
 /** Converts an import failure into safe text for the status line. */
@@ -720,6 +688,7 @@ function PanelList(props: {
     readonly onAction: () => void
     readonly mapVisibility?: GpxMapVisibility
     readonly mapWarning?: string | null
+    readonly savedCopy?: string
     readonly positionGap?: boolean
     readonly unverified?: boolean
     readonly onShowOnMap?: () => void
@@ -759,7 +728,8 @@ function PanelList(props: {
                 </button>
               </div>
               {item.mapVisibility !== undefined ? (
-                <div className="flex items-center justify-between gap-3 text-[11px]" data-testid={`gpx-map-visibility-${item.id}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" data-testid={`gpx-map-visibility-${item.id}`}>
+                  {item.savedCopy && <span className="font-semibold text-amber-200">Saved copy enabled. {item.savedCopy}.</span>}
                   {item.mapWarning ? (
                     <span className="font-semibold text-amber-200">{item.mapWarning}</span>
                   ) : item.mapVisibility === 'on_map' ? (

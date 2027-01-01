@@ -207,10 +207,29 @@ function listGpxMapProjectionPage(db, input) {
   const position = cursor === null ? 0 : cursor.position
   const totalActive = Number(db.prepare(`SELECT COUNT(*) AS count FROM gpx_track_imports
     WHERE ${ACTIVE_GPX_IMPORT_PREDICATE}`).get(missionId).count)
-  const drawableTotal = Math.min(totalActive, MAP_MAX_TRACKS)
+  let clause = ''
+  const filters = []
+  let eligible = totalActive
+  if (input.selection !== undefined) {
+    if (typeof input.selection !== 'string' || Buffer.byteLength(input.selection) > 512 * 1024) {
+      throw new Error('GPX selection too large. Reset GPX filters and try again.')
+    }
+    const selection = JSON.parse(input.selection)
+    for (const list of [selection?.ids, selection?.days]) {
+      if (!Array.isArray(list) || list.some(id => typeof id !== 'string' || !id || id.length > 200)) {
+        throw new Error('Invalid GPX map selection.')
+      }
+      filters.push(JSON.stringify(list))
+    }
+    const membership = selection.only === true ? 'IN' : 'NOT IN'
+    clause = ` AND id ${membership} (SELECT value FROM json_each(?)) AND (outing_id IS NULL OR outing_id NOT IN (SELECT value FROM json_each(?)))`
+    eligible = db.prepare(`SELECT COUNT(*) AS n FROM gpx_track_imports WHERE ${ACTIVE_GPX_IMPORT_PREDICATE}${clause}`).get(missionId, ...filters).n
+  }
+  const counts = eligible === totalActive ? {} : { filtered: totalActive - eligible }
+  const drawableTotal = Math.min(eligible, MAP_MAX_TRACKS)
   const remaining = drawableTotal - position
   if (remaining <= 0) {
-    return { entries: [], undrawn: [], nextCursor: null, totalActive, truncated: totalActive > position }
+    return { entries: [], undrawn: [], nextCursor: null, totalActive, ...counts, truncated: eligible > position }
   }
   const trackByteLimit = Math.max(
     MAP_MIN_TRACK_BYTES,
@@ -241,10 +260,10 @@ function listGpxMapProjectionPage(db, input) {
       metadata_json, content_sha256, timing_class, outing_id,
       revision_sequence, retired_at, retired_by, imported_at, updated_at
     FROM gpx_track_imports
-    WHERE ${ACTIVE_GPX_IMPORT_PREDICATE}
+    WHERE ${ACTIVE_GPX_IMPORT_PREDICATE}${clause}
       ${cursorClause}
     ORDER BY display_name ASC, imported_at ASC, id ASC
-    LIMIT ?`).all(...parameters)
+    LIMIT ?`).all(missionId, ...filters, ...parameters.slice(1))
   const drawable = []
   const undrawn = []
   const pageRows = rows.slice(0, limit)
@@ -278,7 +297,8 @@ function listGpxMapProjectionPage(db, input) {
     entries: drawable,
     undrawn,
     totalActive,
-    truncated: !hasMore && totalActive > drawableTotal,
+    ...counts,
+    truncated: !hasMore && eligible > drawableTotal,
     nextCursor: !hasMore || last === undefined
       ? null
       : encodePageCursor({

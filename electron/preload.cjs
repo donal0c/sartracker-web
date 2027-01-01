@@ -125,6 +125,8 @@ const MISSION_STORE_CHANNELS = {
   readMissionReplayFilterPage: 'sartracker:mission-store:read-mission-replay-filter-page',
   finishMissionReplayMapLoad: 'sartracker:mission-store:finish-mission-replay-map-load',
   assignGpxImportToOuting: 'sartracker:mission-store:assign-gpx-import-to-outing',
+  listGpxAreaLinks: 'sartracker:mission-store:list-gpx-area-links',
+  saveGpxAreaLink: 'sartracker:mission-store:save-gpx-area-link',
   cancelMissionReplay: 'sartracker:mission-store:cancel-mission-replay',
   listIngestAnomalies: 'sartracker:mission-store:list-ingest-anomalies',
   recordIngestRejections: 'sartracker:mission-store:record-ingest-rejections',
@@ -197,6 +199,8 @@ const BOUNDED_EVIDENCE_STORE_METHODS = new Set([
   'deleteMarker',
   'deleteDrawing',
   'assignGpxImportToOuting',
+  'listGpxAreaLinks',
+  'saveGpxAreaLink',
   'listGpxImportPage',
   'listGpxImportIssues',
   'deleteGpxImport',
@@ -300,6 +304,10 @@ const DRAWING_IPC_STRING_KEYS = Object.freeze([
 ])
 const DRAWING_IPC_NUMBER_KEYS = Object.freeze(['width', 'distance_m', 'display_order'])
 const PR5_IPC_STRING_LIMITS = Object.freeze({
+  selection: 512 * 1024,
+  folder: 4096,
+  expected: 200,
+  drawingId: 200,
   id: 1_000,
   missionId: 1_000,
   importId: 1_000,
@@ -1409,6 +1417,12 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       projectPr5ScalarForIpc(missionId, 'Mission id', 200), projectPr5ScalarForIpc(root, 'GPX directory path', 4096),
       projectPr5ScalarForIpc(name, 'Area folder name', 255))
   },
+  readGpxSources(missionId, complete = false, version = '', scope = '', confirm) {
+    if (confirm !== undefined && (typeof confirm !== 'string' || !/^[a-f0-9]{64}$/u.test(confirm))) throw new Error('Invalid GPX location confirmation.')
+    if (typeof scope !== 'string' || scope.length > 1_300_000) throw new Error('Invalid GPX watch scope.')
+    if (typeof complete !== 'boolean' || typeof version !== 'string' || version.length > 64) throw new Error('Invalid GPX source request.')
+    return ipcRenderer.invoke('sartracker:gpx-sources', projectPr5ScalarForIpc(missionId, 'Mission id', 200), complete, version, scope, confirm)
+  },
   loadWatchedGpxFolders(missionId) {
     return ipcRenderer.invoke(
       LOAD_WATCHED_GPX_FOLDERS_CHANNEL,
@@ -1689,6 +1703,10 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
         MISSION_STORE_CHANNELS.deleteDrawing,
         projectMutableEvidenceIdentityForIpc(drawingId, 'drawing'),
       )],
+      ['listGpxAreaLinks', (missionId) => ipcRenderer.invoke(MISSION_STORE_CHANNELS.listGpxAreaLinks,
+        projectPr5ScalarForIpc(missionId, 'GPX area mission', 200))],
+      ['saveGpxAreaLink', (input) => ipcRenderer.invoke(MISSION_STORE_CHANNELS.saveGpxAreaLink,
+        projectPr5ObjectForIpc(input, 'GPX area link', ['missionId', 'folder', 'drawingId', 'expected']))],
       ['assignGpxImportToOuting', async (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.assignGpxImportToOuting,
         projectPr5ObjectForIpc(
@@ -1723,7 +1741,7 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       )],
       ['listGpxMapProjectionPage', async (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.listGpxMapProjectionPage,
-        projectPr5ObjectForIpc(input, 'GPX map projection page', ['missionId', 'cursor']),
+        projectPr5ObjectForIpc(input, 'GPX map projection page', ['missionId', 'cursor', 'selection']),
       )],
       ['importGpxEvidencePaths', async (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.importGpxEvidencePaths,

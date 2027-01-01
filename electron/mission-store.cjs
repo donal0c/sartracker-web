@@ -3124,6 +3124,31 @@ function createElectronMissionStore(options) {
         WHERE import_id = ? ORDER BY revision_sequence ASC`,
       importId,
     ).map(projectGpxRevisionMetadata),
+    // Main-process only. Read identities and alias paths, never geometry or source bytes.
+    readGpxSourceRows: (missionId, observing) => readLiveMissionReviewFacet(missionId, () => {
+      if (observing) ensureWritableMission(db, missionId)
+      const rows = []
+      let bytes = 0
+      // Iterate aliases once, looking up each owner by primary key. Joining
+      // the other way scans every mission alias again for each import.
+      for (const row of db.prepare(`SELECT id, source_path, display_name, outing_id,
+          revision_sequence, retired_at, content_sha256, NULL AS alias
+        FROM gpx_track_imports WHERE mission_id = ? AND import_state = 'complete'
+        UNION ALL
+        SELECT t.id, t.source_path, t.display_name, t.outing_id,
+          t.revision_sequence, t.retired_at, t.content_sha256, a.source_path AS alias
+        FROM gpx_import_aliases a CROSS JOIN gpx_track_imports t ON t.id = a.import_id
+        WHERE a.mission_id = ? AND t.mission_id = a.mission_id AND t.import_state = 'complete'
+          AND a.source_path <> t.source_path
+        LIMIT 10001`).iterate(missionId, missionId)) {
+        bytes += Buffer.byteLength(row.source_path) + Buffer.byteLength(row.alias ?? '') + Buffer.byteLength(row.display_name)
+        if (bytes > 8 * 1024 * 1024 || rows.length >= 10000) {
+          throw new Error('GPX source list too large to verify. Check the original files.')
+        }
+        rows.push(row)
+      }
+      return rows
+    }),
     listGpxImportPage: async (input) => readLiveMissionReviewFacet(
       input?.missionId,
       () => listGpxImportProjectionPage(db, input),
@@ -3136,6 +3161,13 @@ function createElectronMissionStore(options) {
       listGpxImportRevisionProjectionPage(db, input),
     listGpxImportIssues: async (input) => listGpxImportIssues(db, input),
     updateGpxImportPresentation: async (input) => updateGpxImportPresentation(db, input),
+    listGpxAreaLinks: async (missionId) => readLiveMissionReviewFacet(missionId,
+      () => require('./gpx-area-links.cjs').readLinks(db, missionId)),
+    saveGpxAreaLink: async (input) => db.transaction(() => {
+      if (getActiveMission(db)?.id !== input?.missionId) throw new Error('Reopen the active mission before linking a GPX folder.')
+      ensureWritableMission(db, input.missionId)
+      return require('./gpx-area-links.cjs').saveLink(db, input, appendEvent)
+    })(),
     assignGpxImportToOuting: async (input) =>
       projectGpxImportForRenderer(assignGpxEvidenceToOuting(db, input)),
     importGpxEvidencePaths: async (input) => {

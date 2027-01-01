@@ -20,6 +20,7 @@ function createSavedWatches(initial: Record<string, readonly string[]> = {}) {
 }
 
 async function startRuntime(options: {
+  readonly listGpxImports?: ReturnType<typeof vi.fn>
   readonly scanAreaTree?: (mission: string, root: string) => Promise<{ paths: readonly string[]; warning?: string }>
   readonly watchedFolderStore?: GpxWatchedFolderStoreBoundary
   readonly listWatchedDirectoryPaths?: (path: string) => Promise<{ paths: readonly string[]; omittedCount: number }>
@@ -33,7 +34,7 @@ async function startRuntime(options: {
     }))
   const controller = await startGpxRuntime({
     gpxStore: {
-      listGpxImports: vi.fn().mockResolvedValue([]),
+      listGpxImports: options.listGpxImports ?? vi.fn().mockResolvedValue([]),
       upsertGpxImport: vi.fn(),
       deleteGpxImport: vi.fn(),
       importGpxEvidencePaths,
@@ -51,6 +52,140 @@ async function startRuntime(options: {
 }
 
 describe('watched GPX folders survive a restart [DON-337]', () => {
+  it('clears the drive check error on a successful local read after the last watch is removed', async () => {
+    const { store } = createSavedWatches({ m: ['/a'] })
+    const readGpxSources = vi.fn().mockResolvedValueOnce({ version: '1', missingGpxIds: ['a'], gpxSourceWarning: 'Missing.' })
+      .mockRejectedValueOnce(new Error('Drive removed')).mockResolvedValue({ version: '1' })
+    const { controller, state } = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    await controller.refreshMission('m')
+    await controller.rescanWatchedDirectories()
+    expect(state()?.gpxSourceWarning).toContain('Drive removed')
+    controller.removeWatchedDirectory('/a')
+    await vi.waitFor(() => expect(readGpxSources).toHaveBeenCalledTimes(3))
+    expect(state()?.gpxSourceWarning).toBe('Missing.')
+    expect(state()?.missingGpxIds).toEqual(['a'])
+  })
+
+  it('keeps the session copy and clears only a transient source error when status has not changed', async () => {
+    const { store } = createSavedWatches({ m: ['/a'] })
+    const readGpxSources = vi.fn().mockResolvedValueOnce({ version: '1', statusUnavailable: true, missingGpxIds: [],
+      gpxSourceWarning: 'Newer release required.' }).mockRejectedValueOnce(new Error('Drive removed'))
+      .mockResolvedValue({ version: '1' })
+    const { controller, state } = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    await controller.refreshMission('m')
+    await controller.selectTracks!('m', [], [], ['a'])
+    await controller.rescanWatchedDirectories()
+    expect(state()?.gpxSourceWarning).toContain('Drive removed')
+    const receipt = await controller.rescanWatchedDirectories(undefined, 'manual')
+    expect(state()?.savedCopies).toEqual(['a'])
+    expect(state()?.gpxSourceWarning).toBe('Newer release required.')
+    expect(receipt.areaIncomplete).toBeFalsy()
+    expect(receipt.outcome).toBe('empty')
+  })
+
+  it('reports the confirmed folder independently while another folder still needs a decision', async () => {
+    const { store } = createSavedWatches({ m: ['/a', '/b'] })
+    const a = { root: '/a', identity: 'a' }, b = { root: '/b', identity: 'b' }
+    const readGpxSources = vi.fn().mockResolvedValueOnce({ version: '1', unconfirmedGpxFolders: [a,b] })
+      .mockResolvedValue({ version: '2', unconfirmedGpxFolders: [b], missingGpxIds: ['lost'] })
+    const { controller, state } = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    await controller.refreshMission('m')
+    const confirmed = await controller.rescanWatchedDirectories(undefined, 'manual', 'a')
+    expect(confirmed.outcome).toBe('empty')
+    expect(confirmed.areaIncomplete).toBeFalsy()
+    expect(state()?.unconfirmedGpxFolders).toEqual([b])
+    expect(state()?.missingGpxIds).toEqual(['lost'])
+    expect((await controller.rescanWatchedDirectories(undefined, 'manual')).areaIncomplete).toBeFalsy()
+  })
+
+  it('opens the saved snapshot immediately even when the automatic drive scan wins the startup race', async () => {
+    const { store } = createSavedWatches({ m: ['/drop'] })
+    let finish!: () => void
+    const readGpxSources = vi.fn((_id, complete) => complete ? new Promise(resolve => {
+      finish = () => resolve({ version: 'b', missingGpxIds: ['lost'] })
+    }) : Promise.resolve({ version: 'a', gpxSources: {}, missingGpxIds: [] }))
+    let release!: () => void
+    const listGpxImports = vi.fn(() => new Promise(resolve => { release = () => resolve([]) }))
+    const { controller, state } = await startRuntime({ listGpxImports, watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    let opened = false
+    const opening = controller.refreshMission('m').then(() => { opened = true })
+    await vi.waitFor(() => expect(state()?.watchResumePending).toBe(true))
+    const disk = controller.resumeWatchedDirectories()
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    release()
+    try {
+      await vi.waitFor(() => expect(opened).toBe(true), { timeout: 200 })
+      expect(state()?.gpxSources).toEqual({})
+    } finally { finish(); await Promise.all([opening, disk]) }
+    expect(state()?.missingGpxIds).toEqual(['lost'])
+  })
+
+  it('keeps the newer-release explanation without instructing the operator to retry a scan', async () => {
+    const { store } = createSavedWatches()
+    const readGpxSources = vi.fn().mockRejectedValue(new Error('GPX source status requires a newer release.'))
+    const { controller, state } = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    await controller.refreshMission('m')
+    expect(state()?.gpxSourceWarning).toContain('newer release')
+    expect(state()?.gpxSourceWarning).not.toMatch(/rescan/i)
+  })
+
+  it('does not let a presentation refresh cancel an in-flight complete presence scan', async () => {
+    const { store } = createSavedWatches({ m: ['/drop'] })
+    let finish!: () => void
+    const readGpxSources = vi.fn().mockResolvedValue({ version: 'a', missingGpxIds: [] })
+    const { controller, state } = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    await controller.refreshMission('m')
+    readGpxSources.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ version: 'b', missingGpxIds: ['lost'] })
+    }))
+    const scan = controller.rescanWatchedDirectories()
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    readGpxSources.mockResolvedValue({ version: 'b', missingGpxIds: ['lost'] })
+    let opened = false
+    const refresh = controller.refreshMission('m').then(() => { opened = true })
+    try { await vi.waitFor(() => expect(opened).toBe(true), { timeout: 200 }) } finally { finish() }
+    expect(await scan).toMatchObject({ outcome: 'empty' })
+    await refresh
+    expect(state()?.missingGpxIds).toEqual(['lost'])
+  })
+
+  it('only confirms absences after every watched location succeeds and drops late mission results [DON-536]', async () => {
+    const { store } = createSavedWatches({ m: ['/drop', '/other'] })
+    const readGpxSources = vi.fn().mockResolvedValue({ version: 'a', gpxSources: {}, missingGpxIds: [], returnedRetiredGpxIds: [] })
+    const listing = vi.fn().mockResolvedValue({ paths: [], omittedCount: 0 })
+    const runtime = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }), listWatchedDirectoryPaths: listing })
+    await runtime.controller.refreshMission('m')
+    expect(runtime.state()?.missingGpxIds).toEqual([])
+    listing.mockResolvedValueOnce({ paths: [], omittedCount: 1 })
+    await runtime.controller.resumeWatchedDirectories()
+    listing.mockRejectedValueOnce(new Error('Disconnected'))
+    await runtime.controller.rescanWatchedDirectories()
+    expect(readGpxSources.mock.calls.some(([, complete]) => complete)).toBe(false)
+    readGpxSources.mockResolvedValueOnce({ version: 'b', gpxSources: {}, missingGpxIds: ['one'], returnedRetiredGpxIds: [] })
+    await runtime.controller.rescanWatchedDirectories()
+    expect(readGpxSources.mock.calls.at(-1)?.[1]).toBe(true)
+    expect(runtime.state()?.missingGpxIds).toEqual(['one'])
+    const prior = runtime.state()?.missingGpxIds
+    readGpxSources.mockResolvedValueOnce({ version: 'b' })
+    await runtime.controller.rescanWatchedDirectories()
+    expect(runtime.state()?.missingGpxIds).toBe(prior)
+    readGpxSources.mockRejectedValueOnce(new Error('Drive changed'))
+    await runtime.controller.rescanWatchedDirectories()
+    expect(runtime.state()?.missingGpxIds).toBe(prior)
+    expect(runtime.state()?.gpxSourceWarning).toContain('Drive changed')
+    let finish!: () => void
+    readGpxSources.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ version: 'c', gpxSources: {}, missingGpxIds: ['old'] })
+    }))
+    const held = runtime.controller.rescanWatchedDirectories()
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    await runtime.controller.refreshMission('b')
+    await runtime.controller.refreshMission('m')
+    finish()
+    await held
+    expect(runtime.state()?.missingGpxIds).toEqual([])
+  })
+
   it.each(['switch', 'reenable'])('keeps one tree read across %s and drops stale paths [DON-536]', async action => {
     const { store } = createSavedWatches()
     vi.mocked(store.loadWatchedFolders).mockResolvedValue({ paths: ['/drop'], areaRoot: '/drop', warning: null })
