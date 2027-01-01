@@ -13,6 +13,9 @@ import { useMissionStore } from '../../src/features/mission/mission-store'
 import { useOutingStore } from '../../src/features/outings/outing-store'
 import { OutingRuntimeBridge } from '../../src/features/outings/outing-runtime-bridge'
 import { useExactBreadcrumbDotStore } from '../../src/features/tracking/exact-breadcrumb-dot-store'
+import { useMarkerStore } from '../../src/features/markers/marker-store'
+import { useDrawingStore } from '../../src/features/drawings/drawing-store'
+import { visibleDayItems } from '../../src/features/outings/day-items'
 
 const start = '2026-03-16T08:00:00.000Z'
 const end = '2026-03-16T18:00:00.000Z'
@@ -74,6 +77,43 @@ it('retains the day filter on unchanged mission and summary refreshes, withholdi
     useMissionStore.setState(mission)
     useOutingStore.setState(outings)
     useExactBreadcrumbDotStore.setState(dots)
+  }
+})
+
+it('distinguishes duplicate names and never suppresses unassigned or safety markers', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  filters.resetMission('one')
+  const markerState = useMarkerStore.getState()
+  const drawingState = useDrawingStore.getState()
+  const markers = ['clue', 'clue', 'clue', 'hazard', 'ipp_lkp', 'casualty'].map((type, i) => ({
+    id: 'm' + i, mission_id: 'one', type, name: 'Print', received_day_id: i === 2 ? null : 'm',
+    lat: 52 + i / 100, lon: -9, created_at: start,
+  }))
+  const drawings = ['a', 'b'].map(id => ({
+    id, mission_id: 'one', name: 'Ridge', type: 'search_area', search_day_ids_json: '["m"]', created_at: start,
+  }))
+  useMarkerStore.setState({ markers: markers as never })
+  useDrawingStore.setState({ drawings: drawings as never })
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    act(() => root.render(<SearchDayControls missionId="one" days={days} devices={[]} />))
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click())
+    const boxes = [...host.querySelectorAll<HTMLInputElement>('input[aria-label^="Monday · "]')]
+    expect(new Set(boxes.map(box => box.ariaLabel)).size).toBe(4)
+    act(() => boxes[0]!.click())
+    act(() => boxes[3]!.click())
+    expect(visibleDayItems(markers as never)).toEqual(markers.slice(1))
+    expect(visibleDayItems(drawings as never)).toEqual(drawings.slice(0, 1))
+    act(() => filters.setDayOmissions('one', [{ id: 'm', devices: null }]))
+    expect(visibleDayItems(markers as never)).toEqual(markers.slice(2))
+    expect(visibleDayItems(drawings as never)).toEqual([])
+    act(() => filters.resetMission('two'))
+    expect(visibleDayItems(markers as never)).toEqual(markers)
+  } finally {
+    act(() => root.unmount())
+    useMarkerStore.setState(markerState)
+    useDrawingStore.setState(drawingState)
   }
 })
 

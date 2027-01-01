@@ -44,7 +44,7 @@ export function useWorkspacePanels(input: {
   const side = panelSide(arrangement)
   const phase = useMissionStore((state) => state.phase)
   const missionId = useMissionStore(state => state.currentMission?.id)
-  const filtered = useCoverageFilterStore(state => state.missionId === missionId && state.dayOmissions.length > 0)
+  const filtered = useCoverageFilterStore(state => state.missionId === missionId && (state.dayOmissions.length > 0 || state.hiddenDayItems.length > 0))
   const governanceMission = useMissionStore((state) => state.governanceMission)
   const people = usePeopleRows()
   const attentionCount = countPeopleNeedingAttention(people)

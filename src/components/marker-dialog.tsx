@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
+import { lazy, useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
+import { LazyScreenBoundary } from './lazy-screen-boundary'
 
 import { isMarkerDialogDirty, useMarkerStore, type MarkerDialogState } from '../features/markers/marker-store'
 import type { MarkerRuntimeController } from '../features/markers/start-marker-runtime'
@@ -23,6 +24,7 @@ import type { MarkerType } from '../infrastructure/mission-store/tauri-mission-s
 import { DialogOverlay } from './dialog-overlay'
 
 const MARKER_DIALOG_TITLE_ID = 'marker-dialog-title'
+const DayFields = lazy(() => import('./day-fields'))
 
 const MARKER_TYPE_OPTIONS: readonly { value: MarkerType; label: string }[] = [
   { value: 'ipp_lkp', label: 'IPP/LKP' },
@@ -260,6 +262,10 @@ function MarkerDialogBody({ dialog, controller }: {
 
           {draft.type === 'clue' ? (
             <div className="grid gap-4 md:grid-cols-2">
+              <LazyScreenBoundary screen="Day received">
+                <DayFields type="clue" id={draft.id} value={draft.receivedDay} entered={draft.enteredAt}
+                  disabled={saving} change={receivedDay => controller.updateDraft({ receivedDay })} />
+              </LazyScreenBoundary>
               <SelectField
                 label="Clue Type"
                 disabled={saving}
@@ -579,7 +585,8 @@ function MarkerDialogBody({ dialog, controller }: {
                 })}
                 type="button"
               >
-                {saving ? 'Saving...' : 'Save'}
+                {saving ? 'Saving...' : draft.type === 'clue' && (draft.receivedDay ?? null) !== (draft.originalDay ?? null)
+                  ? 'Confirm day and save' : 'Save'}
               </button>
             </div>
           </div>

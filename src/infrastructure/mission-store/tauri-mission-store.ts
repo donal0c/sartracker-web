@@ -377,6 +377,7 @@ export type ExactBreadcrumbDotPage = {
 export type MarkerType = 'ipp_lkp' | 'clue' | 'hazard' | 'casualty'
 
 export type Marker = {
+  readonly received_day_id?: string | null
   readonly id: string
   readonly mission_id: string
   readonly type: MarkerType
@@ -414,6 +415,7 @@ export type DrawingType =
   | 'text_label'
 
 export type Drawing = {
+  readonly search_day_ids_json?: string | null
   readonly id: string
   readonly mission_id: string
   readonly type: DrawingType
@@ -1111,6 +1113,8 @@ export type TrackingPositionsPersistenceAck = {
 }
 
 export type UpsertMarkerInput = {
+  readonly received_day_id?: string | null
+  readonly expected_day?: string | null
   readonly id?: string | null
   readonly mission_id: string
   readonly type: MarkerType
@@ -1138,6 +1142,8 @@ export type UpsertMarkerInput = {
 }
 
 export type UpsertDrawingInput = {
+  readonly search_day_ids_json?: string | null
+  readonly expected_day?: string | null
   readonly id?: string | null
   readonly mission_id: string
   readonly type: DrawingType
@@ -1588,11 +1594,15 @@ export function createTauriMissionStore(): MissionStore {
         'Evidence-loss acknowledgement is available only through the Electron mission store.',
       )
     },
-    upsertMarker: (input) => invoke<Marker>('upsert_marker', { input }),
+    upsertMarker: (input) => input.received_day_id || input.expected_day
+      ? Promise.reject(new Error('This build cannot save a clue received day.'))
+      : invoke<Marker>('upsert_marker', { input }),
     getMarker: (markerId) => invoke<Marker>('get_marker', { markerId }),
     listMarkers: (missionId) => invoke<readonly Marker[]>('list_markers', { missionId }),
     deleteMarker: (markerId) => invoke<boolean>('delete_marker', { markerId }),
-    upsertDrawing: (input) => invoke<Drawing>('upsert_drawing', { input }),
+    upsertDrawing: (input) => input.search_day_ids_json || input.expected_day
+      ? Promise.reject(new Error('This build cannot save area day links.'))
+      : invoke<Drawing>('upsert_drawing', { input }),
     // The legacy Tauri backend has no such transaction, so it refuses loudly [DON-406].
     createDrawingShown: async () => {
       throw new Error('Saving a new drawing is not supported in the legacy Tauri build; use the desktop (Electron) app.')

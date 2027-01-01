@@ -248,6 +248,30 @@ describe('startMarkerRuntime', () => {
 })
 
 describe('startMarkerRuntime mission switch during a dialog [DON-348]', () => {
+  it('does not republish a stale clue after leaving and returning to the same mission [DON-100]', async () => {
+    let answer!: (row: Marker) => void
+    const applyRuntime = vi.fn()
+    const newer = { ...MARKER, type: 'clue', name: 'Corrected', received_day_id: 'm' }
+    const runtime = await startMarkerRuntime({
+      markerStore: createMarkerStoreStub({
+        listMarkers: vi.fn().mockResolvedValueOnce([MARKER]).mockResolvedValueOnce([]).mockResolvedValueOnce([newer]),
+        upsertMarker: vi.fn().mockReturnValue(new Promise<Marker>(resolve => { answer = resolve })),
+      }),
+      attachmentStore: { ingest: vi.fn() }, applyRuntime,
+    })
+    await runtime.refreshMission('mission-1')
+    runtime.beginCreateAt(52.06, -9.5, 'clue')
+    runtime.updateDraft({ name: 'Print', receivedDay: 't' })
+    const pending = runtime.saveDraft()
+    const switched = runtime.refreshMission('mission-2')
+    expect(applyRuntime.mock.lastCall?.[0].markers).toEqual([])
+    await switched
+    await runtime.refreshMission('mission-1')
+    answer({ ...MARKER, type: 'clue', received_day_id: 't' })
+    await pending
+    expect(applyRuntime.mock.lastCall?.[0].markers).toEqual([newer])
+  })
+
   it('keeps a save that resolves after a mission switch out of the new mission', async () => {
     let resolveUpsert: (marker: Marker) => void = () => {}
     const upsertMarker = vi.fn().mockReturnValue(new Promise<Marker>((resolve) => { resolveUpsert = resolve }))

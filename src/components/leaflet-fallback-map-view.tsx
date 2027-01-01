@@ -23,6 +23,7 @@ import { useLayerVisibilityStore } from '../features/layers/layer-visibility-sto
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { useMarkerStore } from '../features/markers/marker-store'
 import { useMapDots, useTrailSnapshot } from '../features/map/use-trail-snapshot'
+import { useVisibleDayItems } from '../features/outings/day-items'
 import { useTrackingStylePreferences } from '../features/tracking/tracking-style-store'
 import {
   createLeafletBasemapLayer,
@@ -70,8 +71,8 @@ export function LeafletFallbackMapView() {
   const targetId = useMapTargetStore(state => state.activeTarget?.id)
   const trackingStyle = useTrackingStylePreferences()
   const exactBreadcrumbDotState = useMapDots(trackingSnapshot)
-  const markers = useMarkerStore((state) => state.markers)
-  const drawings = useDrawingStore((state) => state.drawings)
+  const markers = useVisibleDayItems(useMarkerStore((state) => state.markers))
+  const drawings = useVisibleDayItems(useDrawingStore((state) => state.drawings))
   const selectedDrawingId = useDrawingStore((state) => state.selectedDrawingId)
   const groupVisibility = useLayerVisibilityStore((state) => state.groupVisibility)
   const hiddenDeviceIds = useLayerVisibilityStore((state) => state.hiddenDeviceIds)

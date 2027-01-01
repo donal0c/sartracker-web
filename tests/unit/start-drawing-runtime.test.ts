@@ -213,6 +213,16 @@ describe('startDrawingRuntime', () => {
       return { runtime, saveNewDrawing, upsertDrawing, answers, drawLine, state: () => applyRuntime.mock.lastCall?.[0] }
     }
 
+    it('never restores an old drawing into a reopened mission [DON-100]', async () => {
+      const { runtime, answers, state } = await withLineDialog()
+      const pending = runtime.saveDialog()
+      await runtime.refreshMission('mission-2')
+      await runtime.refreshMission('mission-1')
+      answers[0].resolve(saved)
+      await pending
+      expect(state().drawings).toEqual([])
+    })
+
     it('sends a new drawing at once, in one call, for the mission it was drawn in', async () => {
       const { runtime, saveNewDrawing, upsertDrawing, answers, state } = await withLineDialog()
       const saving = runtime.saveDialog()

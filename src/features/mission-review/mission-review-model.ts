@@ -403,6 +403,8 @@ function describeMissionEvent(
     case 'marker_updated':
       return [
         name === null ? 'Marker saved.' : `${markerType ?? 'marker'} saved as ${name}.`,
+        details?.received_day_label === null ? 'Day received cleared.' :
+          typeof details?.received_day_label === 'string' ? `Day received at save: ${details.received_day_label}.` : null,
         updatedBy === null ? null : `Updated by ${updatedBy}.`,
         attachmentPath === null ? null : `Attachment: ${attachmentPath}.`,
       ]

@@ -37,7 +37,7 @@ export async function compareArchiveDatabaseSnapshots({ beforePath, afterPath, m
     const schemaVersions = [before, after].map((db) => db.prepare(
       "SELECT value FROM metadata WHERE key='schema_version'",
     ).get()?.value)
-    if (schemaVersions.some((version) => !['13', '14', '15', '16'].includes(version))) {
+    if (schemaVersions.some((version) => !['13', '14', '15', '16', '17'].includes(version))) {
       throw new Error('Archive field oracle requires supported store schemas.')
     }
     const markerReferenceAdded = phase === 'source-to-finished'
@@ -45,6 +45,7 @@ export async function compareArchiveDatabaseSnapshots({ beforePath, afterPath, m
     // Schema 16 adds only live lookup indexes, so no evidence column changes.
     const liveIndexesAdded = phase === 'source-to-finished'
       && schemaVersions[0] === '15' && schemaVersions[1] === '16'
+    const daysAdded = phase === 'source-to-finished' && Number(schemaVersions[0]) < 17 && schemaVersions[1] === '17'
     for (const db of [before, after]) {
       const missions = db.prepare('SELECT id,status FROM missions').all()
       const status = phase === 'source-to-finished' && db === before ? 'active' : 'finished'
@@ -59,9 +60,11 @@ export async function compareArchiveDatabaseSnapshots({ beforePath, afterPath, m
       const columns = before.prepare(`PRAGMA table_info("${name}")`).all()
       const afterColumns = after.prepare(`PRAGMA table_info("${name}")`).all()
       const migratingMarkers = markerReferenceAdded && name === 'markers'
-      const expectedColumns = migratingMarkers
-        ? [...columns, { cid: columns.length, name: 'entered_irish_grid_ref', type: 'TEXT', notnull: 0, dflt_value: null, pk: 0 }]
-        : columns
+      const expectedColumns = [...columns]
+      const dayColumn = daysAdded && (name === 'markers' ? 'received_day_id' : name === 'drawings' ? 'search_day_ids_json' : null)
+      for (const added of [migratingMarkers && 'entered_irish_grid_ref', dayColumn]) {
+        if (added) expectedColumns.push({ cid: expectedColumns.length, name: added, type: 'TEXT', notnull: 0, dflt_value: null, pk: 0 })
+      }
       if (columns.length === 0 || canonicalJson(expectedColumns) !== canonicalJson(afterColumns)) throw new Error(`Archive ${name} schema differs.`)
       const keys = columns.filter(column => column.pk > 0).sort((a, b) => a.pk - b.pk).map(column => column.name)
       if (keys.length === 0 || keys.some(key => !/^[a-z_][a-z0-9_]*$/u.test(key))) throw new Error(`Archive ${name} has no reviewed primary-key order.`)
@@ -107,8 +110,12 @@ export async function compareArchiveDatabaseSnapshots({ beforePath, afterPath, m
             delete b.value.entered_irish_grid_ref
           }
           // Known store upgrades may change the version row without changing evidence.
+          if (dayColumn && !b.done) {
+            if (b.value[dayColumn] !== null) throw new Error('Archive migration invented a day association.')
+            delete b.value[dayColumn]
+          }
           if (name === 'metadata' && !a.done && !b.done && a.value.key === 'schema_version'
-              && (a.value.value === '13' && b.value.value === '14' || markerReferenceAdded || liveIndexesAdded)) {
+              && (a.value.value === '13' && b.value.value === '14' || markerReferenceAdded || liveIndexesAdded || daysAdded)) {
             b.value = { ...b.value, value: a.value.value }
           }
           if (a.done || b.done || rowBytes(a.value) !== rowBytes(b.value)) throw new Error(`Archive ${name} lost or changed a source row.`)

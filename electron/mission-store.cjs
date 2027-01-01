@@ -6,6 +6,7 @@ const { readBoundedGpxSource } = require('./gpx-source-reader.cjs')
 const { createSavedGpxMapReader } = require('./gpx-saved-map.cjs')
 const { canTrustGpxStatFingerprint } = require('./gpx-watched-fingerprint.cjs')
 const { normalizeMarkerGridReference, retainMarkerGridReference } = require('../shared/marker-grid-reference.mjs')
+const { dayAssociation } = require('../shared/day-items.mjs')
 const { verifyAircraftRecord, validAircraftHeading } = require('../shared/helicopter-record.mjs')
 
 const Database = require('better-sqlite3')
@@ -209,7 +210,8 @@ const { installLiveOnlyIndexes } = require('./live-only-indexes.cjs')
 // 15 records the optional typed Irish Grid reference on the marker [DON-393].
 // 16 allows indexes on the audit event behind each GPX revision and object
 // version. New stores have them; cleanup adds them to older stores [audit P5].
-const CURRENT_SCHEMA_VERSION = 16
+// 17 adds nullable, coordinator-selected outing references without any backfill.
+const CURRENT_SCHEMA_VERSION = 17
 // The archive table inventory stays on format 13. The copied schema_version
 // row identifies the database schema inside the archive.
 const ARCHIVE_FORMAT_SCHEMA_VERSION = 13
@@ -4970,6 +4972,8 @@ function migrate(db, archiveDirectory) {
     ensureColumnExists(db, 'markers', 'entered_irish_grid_ref', 'TEXT')
     ensureColumnExists(db, 'drawings', 'retired_at', 'TEXT')
     ensureColumnExists(db, 'drawings', 'retired_by', 'TEXT')
+    ensureColumnExists(db, 'markers', 'received_day_id', 'TEXT')
+    ensureColumnExists(db, 'drawings', 'search_day_ids_json', 'TEXT')
     ensureColumnExists(db, 'gpx_track_imports', 'content_sha256', 'TEXT')
     ensureColumnExists(db, 'gpx_track_imports', 'source_bytes_base64', 'TEXT')
     ensureColumnExists(db, 'gpx_track_imports', 'timing_class', "TEXT NOT NULL DEFAULT 'undated'")
@@ -10209,6 +10213,10 @@ function upsertVersionedById(
   if (table === 'markers') {
     row.entered_irish_grid_ref = retainMarkerGridReference(row, existing)
   }
+  if (table === 'markers' || table === 'drawings') {
+    row[table === 'markers' ? 'received_day_id' : 'search_day_ids_json'] = dayAssociation(input, existing,
+      id => db.prepare('SELECT 1 FROM outings WHERE mission_id = ? AND id = ?').get(missionId, id))
+  }
   const columns = Object.keys(row)
   const placeholders = columns.map(() => '?').join(', ')
   const immutableColumns = IMMUTABLE_UPSERT_COLUMNS[table] ?? new Set(['id'])
@@ -10222,12 +10230,19 @@ function upsertVersionedById(
       ON CONFLICT(id) DO UPDATE SET ${assignments}`).run(...columns.map((column) => row[column]))
     const projected = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(row.id)
     const timestamp = projected.updated_at ?? now()
+    const details = audit.upsertDetails(projected)
+    // Keep the label the operator saw, even when the outing is later renamed.
+    if (table === 'markers' && (projected.received_day_id || existing?.received_day_id)) {
+      details.received_day_id = projected.received_day_id
+      details.received_day_label = projected.received_day_id === null ? null :
+        db.prepare('SELECT label FROM outings WHERE mission_id = ? AND id = ?').pluck().get(missionId, projected.received_day_id)
+    }
     const auditEventId = insertEvent(
       db,
       missionId,
       existing === undefined ? audit.created : audit.updated,
       timestamp,
-      audit.upsertDetails(projected),
+      details,
     )
     evidenceVersionStore.recordVersion({
       missionId,
@@ -10297,6 +10312,8 @@ function normalizeMarkerMutation(input) {
       candidate.mission_id, 'Marker mission', MAX_SEARCH_OPERATION_ID_LENGTH,
     ),
     type: markerType,
+    received_day_id: candidate.received_day_id,
+    expected_day: candidate.expected_day,
     name: normalizeBoundedEvidenceRequiredText(
       candidate.name, 'Marker name', MAX_SEARCH_OPERATION_SHORT_TEXT_LENGTH,
     ),
@@ -10424,6 +10441,7 @@ function normalizeDrawingMutation(input, retainedBearing) {
       candidate.mission_id, 'Drawing mission', MAX_SEARCH_OPERATION_ID_LENGTH,
     ),
     type: drawingType,
+    search_day_ids_json: candidate.search_day_ids_json,
     name: normalizeBoundedEvidenceRequiredText(
       candidate.name, 'Drawing name', MAX_SEARCH_OPERATION_SHORT_TEXT_LENGTH,
     ),
@@ -10472,6 +10490,8 @@ function normalizeSearchAreaDrawingMutation(input) {
       candidate.mission_id, 'Search area mission', MAX_SEARCH_OPERATION_ID_LENGTH,
     ),
     type: 'search_area',
+    search_day_ids_json: candidate.search_day_ids_json,
+    expected_day: candidate.expected_day,
     name: normalizeBoundedRequiredText(
       candidate.name, 'Search area name', MAX_SEARCH_OPERATION_SHORT_TEXT_LENGTH,
     ),

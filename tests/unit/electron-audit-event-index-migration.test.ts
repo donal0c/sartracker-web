@@ -55,8 +55,8 @@ describe('audit event index migration [audit P5]', () => {
 
     const upgraded = createElectronMissionStore({ userDataPath })
     try {
-      expect(CURRENT_SCHEMA_VERSION).toBe(16)
-      expect((await upgraded.info()).schema_version).toBe(16)
+      expect(CURRENT_SCHEMA_VERSION).toBe(17)
+      expect((await upgraded.info()).schema_version).toBe(17)
     } finally {
       upgraded.close()
     }
@@ -66,7 +66,7 @@ describe('audit event index migration [audit P5]', () => {
     const inspection = new Database(databasePath, { readonly: true })
     try {
       expect(inspection.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").pluck().get())
-        .toBe('16')
+        .toBe('17')
       expect(readEvidence(inspection)).toEqual(before)
       expect(inspection.pragma('integrity_check', { simple: true })).toBe('ok')
     } finally {

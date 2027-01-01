@@ -35,6 +35,8 @@ export type LineDrawingDraft = {
 }
 
 export type SearchAreaDrawingDraft = {
+  readonly dayLinks?: string | null
+  readonly originalDays?: string | null
   readonly id: string | null
   readonly type: 'search_area'
   readonly name: string

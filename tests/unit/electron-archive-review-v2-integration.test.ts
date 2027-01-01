@@ -105,6 +105,7 @@ type MissionStore = {
   readonly upsertDrawing: (input: Readonly<Record<string, unknown>>) => Promise<unknown>
   readonly upsertGpxImport: (input: Readonly<Record<string, unknown>>) => Promise<unknown>
   readonly createOuting: (input: Readonly<Record<string, unknown>>) => Promise<unknown>
+  readonly listOutings: (id: string) => Promise<readonly { id: string }[]>
   readonly upsertSearchArea: (input: Readonly<Record<string, unknown>>) => Promise<unknown>
   readonly finishMission: (missionId: string) => Promise<unknown>
   readonly finalizeMission: (
@@ -445,7 +446,8 @@ function verifyRequestFromTicket(input: {
 
 describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]', () => {
   it.each([
-    ['a current archive with a typed marker reference', '16'],
+    ['a current archive with a typed marker reference', '17'],
+    ['a schema-16 archive before day associations', '16'],
     ['a 13.9 archive of a schema-15 profile', '15'],
     ['a 13.6 archive of a schema-14 profile', '14'],
     ['a 13.5-era archive whose database says schema 13', '13'],
@@ -456,22 +458,32 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
     try {
       const mission = await seedReviewMission(store)
       const hasTypedReference = Number(innerSchema) >= 15
+      const dayId = innerSchema === '17' ? (await store.listOutings(mission.id))[0]!.id : null
+      if (dayId) {
+        await store.upsertDrawing({
+          mission_id: mission.id, type: 'search_area', name: 'Named day area', display_order: 2,
+          geometry_json: '{"type":"Polygon","coordinates":[[[-9,52],[-9.1,52],[-9.1,52.1],[-9,52]]]}',
+          search_day_ids_json: JSON.stringify([dayId]),
+        })
+      }
       if (hasTypedReference) {
         const [lat, lon] = tm65ToWgs84(83_219, 81_074)
         const [easting, northing] = wgs84ToITM(lat, lon)
         await store.upsertMarker({
           mission_id: mission.id, type: 'clue', name: 'Typed IPP', display_order: 1,
+          received_day_id: dayId,
           lat, lon, irish_grid_e: Math.round(easting), irish_grid_n: Math.round(northing),
           entered_irish_grid_ref: 'V 83219 81074',
         })
       }
       await store.finishMission(mission.id)
       const databasePath = (await store.info()).database_path
-      if (innerSchema !== '16') {
+      if (innerSchema !== '17') {
         const writer = new Database(databasePath)
         try {
+          writer.exec('ALTER TABLE markers DROP COLUMN received_day_id; ALTER TABLE drawings DROP COLUMN search_day_ids_json')
           // Released stores before schema 16 have neither audit-event index.
-          writer.exec(`DROP INDEX idx_gpx_revisions_audit_event;
+          if (innerSchema !== '16') writer.exec(`DROP INDEX idx_gpx_revisions_audit_event;
             DROP INDEX idx_mission_object_versions_audit_event;`)
           // Stores before schema 15 have no marker source-reference column.
           if (!hasTypedReference) {
@@ -506,6 +518,15 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
       try {
         expect(reviewDatabase.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get())
           .toEqual({ value: innerSchema })
+        if (dayId) {
+          expect(reviewDatabase.prepare("SELECT received_day_id FROM markers WHERE name = 'Typed IPP'").get())
+            .toEqual({ received_day_id: dayId })
+          expect(reviewDatabase.prepare("SELECT search_day_ids_json FROM drawings WHERE name = 'Named day area'").get())
+            .toEqual({ search_day_ids_json: JSON.stringify([dayId]) })
+        } else {
+          expect(reviewDatabase.prepare('PRAGMA table_info(markers)').all()).not.toContainEqual(expect.objectContaining({ name: 'received_day_id' }))
+          expect(reviewDatabase.prepare('PRAGMA table_info(drawings)').all()).not.toContainEqual(expect.objectContaining({ name: 'search_day_ids_json' }))
+        }
         if (hasTypedReference) {
           expect(reviewDatabase.prepare("SELECT entered_irish_grid_ref FROM markers WHERE name = 'Typed IPP'").get())
             .toEqual({ entered_irish_grid_ref: 'V 83219 81074' })
@@ -781,7 +802,7 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
       await rm(displacedSessionDirectory, { recursive: true, force: true })
 
       const info = await store.info()
-      expect(info.schema_version).toBe(16)
+      expect(info.schema_version).toBe(17)
       const requestEvent = readArchiveRequestEvent(
         info.database_path,
         finalized.archive.request_event_rowid,

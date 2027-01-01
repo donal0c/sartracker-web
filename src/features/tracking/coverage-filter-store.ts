@@ -9,6 +9,8 @@ import type { DayOmission } from '../outings/search-day-filter'
 export { coveragePeriodKey, selectCoverageChunkKeys } from './coverage-filter-selection'
 
 export type CoverageFilterState = {
+  readonly hiddenDayItems: readonly string[]
+  readonly setHiddenDayItems: (missionId: string, value: readonly string[]) => void
   readonly dayOmissions: readonly DayOmission[]
   readonly setDayOmissions: (missionId: string, value: readonly DayOmission[]) => void
   readonly missionId: string | null
@@ -21,6 +23,7 @@ export type CoverageFilterState = {
 }
 
 const EMPTY_FILTERS = {
+  hiddenDayItems: [] as readonly string[],
   dayOmissions: [] as readonly DayOmission[],
   missionId: null,
   omittedDeviceIds: [] as readonly string[],
@@ -30,6 +33,7 @@ const EMPTY_FILTERS = {
 /** Stores mission-keyed renderer omissions; it has no persistence adapter. */
 export const useCoverageFilterStore = create<CoverageFilterState>((set) => ({
   ...EMPTY_FILTERS,
+  setHiddenDayItems: (missionId, hiddenDayItems) => set(s => s.missionId === missionId ? { hiddenDayItems } : s),
   setDayOmissions: (missionId, dayOmissions) => set(state => state.missionId === missionId ? { dayOmissions } : state),
   reconcile: (missionId, manifest) => set((state) => {
     if (state.missionId !== missionId) {

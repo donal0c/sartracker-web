@@ -17,6 +17,8 @@ const { createElectronMissionStore: createElectronMissionStoreWithoutUtility, CU
     readonly createMission: (input: Readonly<Record<string, unknown>>) => Promise<{ readonly id: string }>
     readonly upsertDevice: (input: Readonly<Record<string, unknown>>) => Promise<Readonly<Record<string, unknown>>>
     readonly upsertMarker: (input: Readonly<Record<string, unknown>>) => Promise<Readonly<Record<string, unknown>>>
+    readonly upsertDrawing: (input: Readonly<Record<string, unknown>>) => Promise<Readonly<Record<string, unknown>>>
+    readonly listOutings: (id: string) => Promise<readonly { id: string }[]>
     readonly recordIngestRejections: (input: Readonly<Record<string, unknown>>) => Promise<Readonly<Record<string, unknown>>>
     readonly runMarkerAttachmentIngest: (missionId: string, write: () => Promise<string>) => Promise<string>
     readonly addPosition: (input: Readonly<Record<string, unknown>>) => Promise<Readonly<Record<string, unknown>>>
@@ -382,7 +384,7 @@ describe('archived mission correction rehydration', () => {
     }
   }, 60_000)
 
-  it.each([14, 15, 16])('restores the emptied mission namespace from schema %s without replacing retained history', async (archiveStoreSchema) => {
+  it.each([14, 15, 16, 17])('restores the emptied mission namespace from schema %s without replacing retained history', async (archiveStoreSchema) => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-rehydrate-'))
     temporaryDirectories.add(userDataPath)
     const archiveCorrectionFaultInjection = { afterRehydrateBeforeUnlock: true }
@@ -396,9 +398,15 @@ describe('archived mission correction rehydration', () => {
       recoveryCode: 'AB234-CD567-EF789-GH234-JK567-MN789-PR234-ST567',
     }
     try {
-      const mission = await store.createMission({ name: 'Archived correction restore' })
+      const mission = await store.createMission({ name: 'Archived correction restore', first_day: 'Monday' })
+      const day = archiveStoreSchema >= 17 ? (await store.listOutings(mission.id))[0]!.id : null
+      const area = await store.upsertDrawing({
+        mission_id: mission.id, type: 'search_area', name: 'Ridge', display_order: 0,
+        geometry_json: '{"type":"Polygon","coordinates":[[[-9,52],[-9.1,52],[-9.1,52.1],[-9,52]]]}',
+        search_day_ids_json: day ? JSON.stringify([day]) : null,
+      })
       const marker = await store.upsertMarker({
-        mission_id: mission.id, type: 'ipp_lkp', name: 'Typed correction IPP', display_order: 0,
+        mission_id: mission.id, type: 'clue', name: 'Typed correction clue', display_order: 0, received_day_id: day,
         lat: 51.96999169701042, lon: -9.700003219059507, irish_grid_e: 483194, irish_grid_n: 581135,
         entered_irish_grid_ref: archiveStoreSchema >= 15 ? 'V 83219 81074' : null,
       })
@@ -423,10 +431,11 @@ describe('archived mission correction rehydration', () => {
       const snapshotPath = path.join(userDataPath, 'correction-snapshot.sqlite')
       await store.syncBackup('correction-fixture')
       copyFileSync(path.join(userDataPath, 'mission-store.backup.sqlite'), snapshotPath)
-      if (archiveStoreSchema < 16) {
+      if (archiveStoreSchema < 17) {
         const oldSnapshot = new Database(snapshotPath)
         try {
-          oldSnapshot.exec(`DROP INDEX idx_gpx_revisions_audit_event;
+          oldSnapshot.exec('ALTER TABLE markers DROP COLUMN received_day_id; ALTER TABLE drawings DROP COLUMN search_day_ids_json')
+          if (archiveStoreSchema < 16) oldSnapshot.exec(`DROP INDEX idx_gpx_revisions_audit_event;
             DROP INDEX idx_mission_object_versions_audit_event;`)
           if (archiveStoreSchema === 14) {
             oldSnapshot.prepare('ALTER TABLE markers DROP COLUMN entered_irish_grid_ref').run()
@@ -493,6 +502,9 @@ describe('archived mission correction rehydration', () => {
       try {
         expect(liveDb.prepare('SELECT entered_irish_grid_ref FROM markers WHERE id = ?').get(marker.id))
           .toEqual({ entered_irish_grid_ref: archiveStoreSchema >= 15 ? 'V 83219 81074' : null })
+        expect(liveDb.prepare('SELECT received_day_id FROM markers WHERE id = ?').pluck().get(marker.id)).toBe(day)
+        expect(liveDb.prepare('SELECT search_day_ids_json FROM drawings WHERE id = ?').pluck().get(area.id))
+          .toBe(day ? JSON.stringify([day]) : null)
         expect(liveDb.prepare('SELECT COUNT(*) AS count FROM devices WHERE mission_id = ?').get(mission.id))
           .toEqual({ count: 1 })
         expect(liveDb.prepare('SELECT COUNT(*) AS count FROM positions WHERE mission_id = ?').get(mission.id))

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
+import { LazyScreenBoundary } from './lazy-screen-boundary'
 
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import type { DrawingRuntimeController } from '../features/drawings/start-drawing-runtime'
@@ -7,7 +8,6 @@ import {
   formatDistance,
   geodesicBearing,
   geodesicDistance,
-  geodesicPolygonArea,
 } from '../features/drawings/drawing-math'
 import {
   describeDeclination,
@@ -21,17 +21,18 @@ import { isDrawingDraftSaveable } from '../features/drawings/drawing-draft-facto
 import { LPB_CATEGORIES, LPB_PERCENTILE_ORDER, LPB_RING_COLORS } from '../features/drawings/lpb-data'
 import {
   MAX_MANUAL_RANGE_RING_COUNT,
-  SEARCH_AREA_STATUSES,
   type DrawingDraft,
   type DrawingDialogState,
 } from '../features/drawings/drawing-types'
 import { ColorPaletteInput } from './color-palette-input'
 import { DialogOverlay } from './dialog-overlay'
 import { formatIrishGridReference, isWithinIreland, wgs84ToTM65 } from '../lib/coordinates'
-import { describeSavedTextOverLimit, SAVED_NAME_LIMIT, SAVED_NOTES_LIMIT } from '../lib/saved-text-limit'
+import { SAVED_NAME_LIMIT, SAVED_NOTES_LIMIT } from '../lib/saved-text-limit'
+import { Field, ReadOnlyGrid, SelectField, TextAreaField } from './drawing-fields'
 import type { Drawing } from '../infrastructure/mission-store/tauri-mission-store'
 
 const DRAWING_DIALOG_TITLE_ID = 'drawing-dialog-title'
+const SearchAreaSection = lazy(() => import('./search-area-section'))
 
 type DrawingDraftUpdate<TDraft extends DrawingDraft = DrawingDraft> =
   | TDraft
@@ -62,6 +63,7 @@ function DrawingDialogBody({ dialog, controller }: {
   const saving = useDrawingStore((state) => state.saving)
   const runtimeError = useDrawingStore((state) => state.error)
   const [deleteConfirmationVisible, setDeleteConfirmationVisible] = useState(false)
+  const [areaReady, setAreaReady] = useState(false)
 
   /** Clears the confirmation for every operator dismissal path. */
   const closeDialog = (): void => {
@@ -146,10 +148,12 @@ function DrawingDialogBody({ dialog, controller }: {
           ) : null}
 
           {draft.type === 'search_area' ? (
-            <SearchAreaSection
-              draft={draft}
-              onChange={(nextDraft) => controller.updateDraft(nextDraft)}
-            />
+            <LazyScreenBoundary screen="Search area details">
+              <Suspense fallback={<p role="status" className="min-h-[32rem]">Loading area details…</p>}>
+                <SearchAreaSection draft={draft} onReady={setAreaReady}
+                  onChange={(nextDraft) => controller.updateDraft(nextDraft)} />
+              </Suspense>
+            </LazyScreenBoundary>
           ) : null}
 
           {draft.type === 'range_ring' ? (
@@ -235,11 +239,12 @@ function DrawingDialogBody({ dialog, controller }: {
               <button
                 className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-sm text-emerald-100 disabled:opacity-50"
                 data-testid="drawing-save-btn"
-                disabled={saving || !isDrawingDraftSaveable(draft) || bearingSaveError !== null}
+                disabled={saving || (draft.type === 'search_area' && !areaReady) || !isDrawingDraftSaveable(draft) || bearingSaveError !== null}
                 onClick={() => void controller.saveDialog()}
                 type="button"
               >
-                {saving ? 'Saving...' : 'Save'}
+                {saving ? 'Saving...' : draft.type === 'search_area' && (draft.dayLinks ?? null) !== (draft.originalDays ?? null)
+                  ? 'Confirm days and save' : 'Save'}
               </button>
             </div>
             </div>
@@ -299,93 +304,6 @@ function LineSection(props: {
           {bearings !== null ? <p className="text-sm text-stone-200">{describeDeclination(bearings.declination)}</p> : null}
         </>
       )}
-    </>
-  )
-}
-
-function SearchAreaSection(props: {
-  readonly draft: Extract<DrawingDraft, { type: 'search_area' }>
-  readonly onChange: (draft: Extract<DrawingDraft, { type: 'search_area' }>) => void
-}) {
-  const areaSqM =
-    props.draft.points.length >= 3 ? geodesicPolygonArea(closeRing(props.draft.points)) : 0
-
-  return (
-    <>
-      <ReadOnlyGrid
-        items={[
-          { label: 'Area', value: `${areaSqM.toFixed(0)} m²` },
-        ]}
-      />
-      <section className="grid gap-4 md:grid-cols-2">
-        <Field
-          label="Team"
-          maxLength={120}
-          onChange={(value) => props.onChange({ ...props.draft, team: value })}
-          testId="drawing-search-area-team-input"
-          value={props.draft.team}
-        />
-        <SelectField
-          label="Status"
-          onChange={(value) => props.onChange({ ...props.draft, status: value })}
-          options={SEARCH_AREA_STATUSES}
-          testId="drawing-search-area-status-input"
-          value={props.draft.status}
-        />
-        <Field
-          label="POA %"
-          maxLength={8}
-          onChange={(value) => props.onChange({ ...props.draft, poaPercent: value })}
-          testId="drawing-search-area-poa-input"
-          value={props.draft.poaPercent}
-        />
-        <Field
-          label="Label Size"
-          maxLength={8}
-          onChange={(value) => props.onChange({ ...props.draft, labelFontSize: value })}
-          testId="drawing-search-area-label-font-size-input"
-          value={props.draft.labelFontSize}
-        />
-        <ColorPaletteInput
-          label="Outline and Fill Colour"
-          onChange={(value) => props.onChange({ ...props.draft, fillColor: value })}
-          testId="drawing-search-area-fill-color-input"
-          value={props.draft.fillColor}
-        />
-        <label className="flex items-center gap-3 rounded-xl border border-stone-700 bg-stone-950/60 px-3 py-3 text-sm text-stone-100">
-          <input
-            checked={props.draft.showLabel}
-            className="h-5 w-5"
-            data-testid="drawing-search-area-show-label-input"
-            onChange={(event) =>
-              props.onChange({ ...props.draft, showLabel: event.currentTarget.checked })
-            }
-            type="checkbox"
-          />
-          <span>
-            <span className="block text-xs font-black uppercase tracking-[0.16em] text-stone-200">
-              Show name on map
-            </span>
-            <span className="mt-1 block text-xs text-stone-400">
-              Hide this when many search areas would clutter the map.
-            </span>
-          </span>
-        </label>
-        <Field
-          label="Terrain"
-          maxLength={120}
-          onChange={(value) => props.onChange({ ...props.draft, terrain: value })}
-          testId="drawing-search-area-terrain-input"
-          value={props.draft.terrain}
-        />
-      </section>
-      <TextAreaField
-        label="Notes"
-        maxLength={2_000}
-        onChange={(value) => props.onChange({ ...props.draft, notes: value })}
-        testId="drawing-search-area-notes-input"
-        value={props.draft.notes}
-      />
     </>
   )
 }
@@ -674,136 +592,6 @@ function TextLabelSection(props: {
   )
 }
 
-function Field(props: {
-  readonly label: string
-  readonly value: string
-  readonly onChange: (value: string) => void
-  readonly testId: string
-  readonly inputType?: 'text' | 'number' | 'date'
-  readonly min?: number
-  readonly max?: number
-  readonly maxLength?: number | undefined
-  /** The save step's limit for this text; the field says so when it is passed [DON-478]. */
-  readonly savedLimit?: number
-  readonly required?: boolean
-  readonly requiredTestId?: string
-}) {
-  const required = props.required ?? false
-  const tooLong = describeFieldOverLimit(props)
-
-  return (
-    <label className="block text-sm text-stone-200">
-      <span className={`text-xs uppercase tracking-[0.2em] ${required ? 'text-rose-300' : 'text-stone-300'}`}>
-        {props.label}
-        {required ? (
-          <span
-            className="ml-2 rounded border border-rose-200 bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white"
-            data-testid={props.requiredTestId}
-          >
-            Required
-          </span>
-        ) : null}
-      </span>
-      <input
-        className={`mt-2 w-full rounded-lg border bg-stone-950 px-3 py-2 text-sm text-stone-100 ${
-          required ? 'border-rose-400 shadow-[0_0_0_1px_rgba(251,113,133,0.35)]' : 'border-stone-700'
-        }`}
-        data-testid={props.testId}
-        max={props.max}
-        maxLength={props.savedLimit ?? props.maxLength}
-        min={props.min}
-        onChange={(event) => props.onChange(event.target.value)}
-        aria-invalid={tooLong !== null || undefined}
-        type={props.inputType ?? 'text'}
-        value={props.value}
-      />
-      {tooLong !== null ? <span className="mt-1 block text-xs text-rose-300" role="alert">{tooLong}</span> : null}
-    </label>
-  )
-}
-
-/** Says when a field holds more than its save step accepts. */
-function describeFieldOverLimit(props: {
-  readonly label: string
-  readonly value: string
-  readonly savedLimit?: number
-}): string | null {
-  return props.savedLimit === undefined ? null
-    : describeSavedTextOverLimit(props.label, props.value.trim(), props.savedLimit)
-}
-
-function TextAreaField(props: {
-  readonly label: string
-  readonly value: string
-  readonly onChange: (value: string) => void
-  readonly testId: string
-  readonly maxLength?: number | undefined
-  /** The save step's limit. Not a typing cap: that would cut pasted text without a word [DON-478]. */
-  readonly savedLimit?: number
-}) {
-  const tooLong = describeFieldOverLimit(props)
-  return (
-    <label className="block text-sm text-stone-200">
-      <span className="text-xs uppercase tracking-[0.2em] text-stone-300">{props.label}</span>
-      <textarea
-        aria-invalid={tooLong !== null || undefined}
-        className="mt-2 min-h-28 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
-        data-testid={props.testId}
-        maxLength={props.maxLength}
-        onChange={(event) => props.onChange(event.target.value)}
-        value={props.value}
-      />
-      {tooLong !== null ? <span className="mt-1 block text-xs text-rose-300" role="alert">{tooLong}</span> : null}
-    </label>
-  )
-}
-
-function SelectField<TOption extends string>(props: {
-  readonly label: string
-  readonly value: TOption
-  readonly onChange: (value: TOption) => void
-  readonly options: readonly TOption[]
-  readonly testId: string
-  readonly renderLabel?: (value: TOption) => string
-}) {
-  return (
-    <label className="block text-sm text-stone-200">
-      <span className="text-xs uppercase tracking-[0.2em] text-stone-300">{props.label}</span>
-      <select
-        className="mt-2 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
-        data-testid={props.testId}
-        onChange={(event) => props.onChange(event.target.value as TOption)}
-        value={props.value}
-      >
-        {props.options.map((option) => (
-          <option key={option} value={option}>
-            {props.renderLabel?.(option) ?? option}
-          </option>
-        ))}
-      </select>
-    </label>
-  )
-}
-
-function ReadOnlyGrid(props: {
-  readonly items: readonly { label: string; value: string; testId?: string }[]
-}) {
-  return (
-    <section className="grid gap-4 md:grid-cols-2">
-      {props.items.map((item) => (
-        <div
-          className="rounded-2xl border border-stone-700 bg-stone-950/60 p-4"
-          data-testid={item.testId}
-          key={item.label}
-        >
-          <p className="text-xs uppercase tracking-[0.2em] text-stone-300">{item.label}</p>
-          <p className="mt-2 text-sm text-stone-100">{item.value}</p>
-        </div>
-      ))}
-    </section>
-  )
-}
-
 function calculatePolylineDistance(points: readonly (readonly [number, number])[]): number {
   let distance = 0
   for (let index = 1; index < points.length; index += 1) {
@@ -839,20 +627,6 @@ function formatDialogDistance(distanceM: number): string {
   } catch {
     return 'Distance unavailable — geometry exceeds the safe display range.'
   }
-}
-
-function closeRing(points: readonly (readonly [number, number])[]): readonly (readonly [number, number])[] {
-  const first = points[0]
-  if (first === undefined) {
-    return points
-  }
-
-  const last = points.at(-1) ?? first
-  if (first[0] === last[0] && first[1] === last[1]) {
-    return points
-  }
-
-  return [...points, first]
 }
 
 function formatGridReference(point: readonly [number, number]): string {

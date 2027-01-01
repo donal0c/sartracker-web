@@ -7,6 +7,7 @@ import {
 } from '../layers/effective-overlay-visibility'
 import { useLayerVisibilityStore } from '../layers/layer-visibility-store'
 import { useMarkerStore } from '../markers/marker-store'
+import { useVisibleDayItems } from '../outings/day-items'
 import { syncMarkerOverlay } from '../markers/sync-marker-overlay'
 import { useMissionStore } from '../mission/mission-store'
 import { syncTrackingOverlay } from '../tracking/sync-tracking-overlay'
@@ -57,7 +58,7 @@ export function useMapOverlays(options: UseMapOverlaysOptions): void {
   const breadcrumbsVisible = useLayerVisibilityStore((state) => state.breadcrumbsVisible)
   const markerTypeVisibility = useLayerVisibilityStore((state) => state.markerTypeVisibility)
   const hiddenMarkerIds = useLayerVisibilityStore((state) => state.hiddenMarkerIds)
-  const markerState = useMarkerStore((state) => state.markers)
+  const markerState = useVisibleDayItems(useMarkerStore((state) => state.markers))
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const trackingStyle = useTrackingStylePreferences()
   const exactBreadcrumbDotState = useMapDots(trackingSnapshot)

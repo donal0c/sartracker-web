@@ -57,6 +57,7 @@ export async function startMarkerRuntime(
   let dialog: MarkerDialogState | null = null
   let dialogSessionId = 0
   let refreshToken = 0
+  let missionSession = 0
   const openSavedAttachment = dependencies.attachmentStore.openSaved
 
   publishRuntime()
@@ -64,6 +65,10 @@ export async function startMarkerRuntime(
   return {
     refreshMission: async (missionId) => {
       const token = ++refreshToken
+      if (missionId !== activeMissionId) {
+        missionSession++
+        markers = []
+      }
       // A draft whose save or retire is in flight is not discarded: that result reports itself.
       const discardedDraftNotice = dialog !== null && !persisting && isMarkerDialogDirty(dialog)
         ? describeDiscardedDraft(dialog)
@@ -301,6 +306,7 @@ export async function startMarkerRuntime(
       const missionId = activeMissionId
       const sessionId = dialog.sessionId
       const mode = dialog.mode
+      const session = missionSession
       saving = true
       persisting = true
       error = null
@@ -318,7 +324,7 @@ export async function startMarkerRuntime(
         // The store write stands, but only the mission it was saved to may show it.
         // A refresh to another mission while the save was in flight already replaced
         // the marker list and closed this dialog.
-        const sameMission = activeMissionId === missionId
+        const sameMission = activeMissionId === missionId && missionSession === session
         if (sameMission) {
           markers = upsertMarker(markers, marker)
         }

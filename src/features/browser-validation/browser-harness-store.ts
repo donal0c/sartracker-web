@@ -73,6 +73,7 @@ import type {
   IngestEvidenceHealth,
   IngestEvidenceLossReason,
 } from '../../domain/tracking-ingest-evidence'
+import { dayAssociation } from '../../../shared/day-items.mjs'
 import {
   acknowledgeBrowserEvidenceLoss,
   hasUnacknowledgedBrowserEvidenceLoss,
@@ -2233,6 +2234,8 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       const now = new Date().toISOString()
       const marker = {
         id: existingMarker?.id ?? normalizedInput.id ?? createId('marker'),
+        received_day_id: dayAssociation(input, existingMarker, id =>
+          state.outings.some(day => day.id === id && day.mission_id === normalizedInput.mission_id)),
         mission_id: normalizedInput.mission_id,
         type: normalizedInput.type,
         name: normalizedInput.name,
@@ -2271,6 +2274,10 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           {
             marker_id: marker.id,
             marker_type: marker.type,
+            ...(marker.received_day_id || existingMarker?.received_day_id ? {
+              received_day_id: marker.received_day_id,
+              received_day_label: state.outings.find(day => day.id === marker.received_day_id && day.mission_id === marker.mission_id)?.label ?? null,
+            } : {}),
             name: marker.name,
             display_order: marker.display_order,
             updated_by: marker.updated_by,
@@ -2341,6 +2348,8 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       const now = new Date().toISOString()
       const drawing = {
         id: existingDrawing?.id ?? normalizedInput.id ?? createId('drawing'),
+        search_day_ids_json: dayAssociation(input, existingDrawing, id =>
+          state.outings.some(day => day.id === id && day.mission_id === normalizedInput.mission_id)),
         mission_id: normalizedInput.mission_id,
         type: normalizedInput.type,
         name: normalizedInput.name,

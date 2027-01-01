@@ -23,7 +23,8 @@ type Row = { readonly nodeId: string; readonly isVisible: boolean; readonly disp
 type Store = {
   readonly close: () => void
   readonly info: () => Promise<{ readonly database_path: string }>
-  readonly createMission: (input: { readonly name: string }) => Promise<{ readonly id: string }>
+  readonly createMission: (input: { readonly name: string; first_day?: string }) => Promise<{ readonly id: string }>
+  readonly listOutings: (id: string) => Promise<readonly { id: string }[]>
   readonly finishMission: (missionId: string) => Promise<unknown>
   readonly finalizeMission: (missionId: string) => Promise<unknown>
   readonly unlockFinalizedMission: (input: { readonly mission_id: string; readonly admin_name: string; readonly reason: string }) => Promise<unknown>
@@ -354,6 +355,18 @@ describe('the new-drawing save IPC handler [DON-406]', () => {
     })
     return handlers.get(CHANNEL)!
   }
+
+  it('accepts a selected day through the new area IPC and rejects another mission’s day [DON-100]', async () => {
+    const store = await createStore()
+    const mission = await store.createMission({ name: 'Training', first_day: 'Monday' })
+    const [day] = await store.listOutings(mission.id)
+    const area = { mission_id: mission.id, type: 'search_area', display_order: 0, name: 'North ridge',
+      geometry_json: '{"type":"Polygon","coordinates":[[[-9,52],[-9.1,52],[-9.1,52.1],[-9,52]]]}' }
+    const save = async (id: string) => handlerFor(store)(trusted, { ...area, search_day_ids_json: JSON.stringify([id]) })
+    await expect(save('another')).rejects.toThrow(/this mission/u)
+    expect(await store.listDrawings(mission.id)).toEqual([])
+    await expect(save(day!.id)).resolves.toMatchObject({ drawing: { search_day_ids_json: JSON.stringify([day!.id]) } })
+  })
 
   it('saves through the store and returns the drawing with the layer rows it changed', async () => {
     const missionStore = await createStore()

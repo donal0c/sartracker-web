@@ -348,6 +348,7 @@ describe('DrawingDialog vertices readout', () => {
     useDrawingStore.setState({ dialog: { mode: 'create', draft: SEARCH_AREA_DRAFT } })
     await renderDialog()
 
+    await act(async () => { await import('../../src/components/search-area-section') })
     const checkbox = document.querySelector('[data-testid="drawing-search-area-show-label-input"]')
     expect(checkbox).toBeInstanceOf(HTMLInputElement)
     expect((checkbox as HTMLInputElement).checked).toBe(true)
