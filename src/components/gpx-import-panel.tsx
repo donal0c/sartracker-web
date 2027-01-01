@@ -518,24 +518,30 @@ export function GpxImportPanel() {
   }
 }
 
+/** How often an unseen problem is checked for being on screen. */
+const SEEN_CHECK_MS = 500
+
 /**
- * Marks a problem as seen once at least half of its line is in view in its own
- * mission, so a panel opened or scrolled past it does not count [DON-528].
+ * Marks a problem as seen once the middle of its message is what the screen
+ * shows there, in its own mission. Asked of the screen, not worked out from
+ * positions, so a message scrolled away or covered by Settings or a dialog
+ * does not count, and one taller than the panel does once scrolled through.
+ * Nothing announces a cover closing, so it is checked while unseen [DON-528].
  */
 function useSeenGpxProblem(status: GpxActionResult | undefined): React.RefObject<HTMLParagraphElement | null> {
   const lineRef = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
-    const line = lineRef.current
-    if (line === null || status === undefined || !status.unseen) return undefined
-    if (typeof IntersectionObserver === 'undefined') {
-      acknowledgeGpxProblem(status.missionId)
-      return undefined
+    if (status === undefined || !status.unseen) return undefined
+    const check = () => {
+      const line = lineRef.current
+      if (line === null || document.hidden) return
+      const box = line.getBoundingClientRect()
+      const shown = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      if (shown !== null && line.contains(shown)) acknowledgeGpxProblem(status.missionId)
     }
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.intersectionRatio >= 0.5)) acknowledgeGpxProblem(status.missionId)
-    }, { threshold: 0.5 })
-    observer.observe(line)
-    return () => observer.disconnect()
+    check()
+    const timer = window.setInterval(check, SEEN_CHECK_MS)
+    return () => window.clearInterval(timer)
   }, [status])
   return lineRef
 }

@@ -138,6 +138,27 @@ test.describe('M22 GPX import parity', () => {
     await closeTools()
     await expect(warning).toHaveCount(0)
 
+    // A problem that arrives behind Settings or a dialog is not seen until the cover closes.
+    const unseen = () => page.evaluate(async () => {
+      const gpx = await import('/src/features/gpx/gpx-store.ts')
+      const state = gpx.useGpxStore.getState()
+      return state.actionResults.find((entry) => entry.missionId === state.activeMissionId)?.unseen
+    })
+    await openWorkspacePanel(page, 'tools')
+    for (const cover of ['open-settings-workspace', 'open-coordinate-converter']) {
+      await page.getByTestId(cover).click()
+      const dialog = page.locator('[role="dialog"][aria-modal="true"]')
+      await expect(dialog).toBeVisible()
+      await failImport('open')
+      await page.waitForTimeout(1200)
+      expect(await unseen()).toBe(true)
+      await page.keyboard.press('Escape')
+      await expect(dialog).toHaveCount(0)
+      await expect.poll(unseen).toBe(false)
+    }
+    await closeTools()
+    await expect(warning).toHaveCount(0)
+
     await failImport('earlier')
     await expect(warning).toContainText('GPX PROBLEM in mission “First Mission”')
     await expect(warning).toBeInViewport({ ratio: 1 })

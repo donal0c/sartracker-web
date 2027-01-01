@@ -15,8 +15,12 @@ vi.mock('../../src/lib/tauri-runtime', () => ({ isTauriRuntimeAvailable: () => f
 describe('GPX operator action results [DON-274]', () => {
   let host: HTMLDivElement
   let root: Root
+  /** What the browser draws at the middle of the result line; jsdom has no layout of its own. */
+  let onScreen: () => Element | null
   beforeEach(() => {
     vi.clearAllMocks()
+    onScreen = statusLine
+    document.elementFromPoint = () => onScreen()
     globalThis.IS_REACT_ACT_ENVIRONMENT = true
     host = document.createElement('div')
     document.body.append(host)
@@ -362,27 +366,27 @@ describe('GPX operator action results [DON-274]', () => {
     expect(status()).toContain('mission changed')
   })
 
-  it('counts a problem as seen only once its line is in view [DON-528]', async () => {
-    const observers: { callback: IntersectionObserverCallback; target: Element | null }[] = []
-    vi.stubGlobal('IntersectionObserver', class {
-      private readonly entry: (typeof observers)[number]
-      constructor(callback: IntersectionObserverCallback) { this.entry = { callback, target: null }; observers.push(this.entry) }
-      observe(target: Element) { this.entry.target = target }
-      disconnect() { this.entry.target = null }
-    })
+  it('counts a problem as seen only once its line is on top on screen, not scrolled away or covered [DON-528]', () => {
+    vi.useFakeTimers()
+    const unseen = () => useGpxStore.getState().actionResults[0]?.unseen
+    const settings = document.createElement('div')
     try {
+      onScreen = () => settings
       act(() => root.render(createElement(GpxImportPanel)))
       act(() => recordGpxActionResult(beginGpxAction('mission-a', 'Search A'), { tone: 'problem', message: 'Disk full.' }))
-      const report = (intersectionRatio: number) => act(() => {
-        const live = observers.find((entry) => entry.target === statusLine())!
-        live.callback([{ intersectionRatio } as IntersectionObserverEntry], {} as IntersectionObserver)
-      })
-      report(0)
-      expect(useGpxStore.getState().actionResults[0]?.unseen).toBe(true)
-      report(1)
-      expect(useGpxStore.getState().actionResults[0]?.unseen).toBe(false)
+      act(() => { vi.advanceTimersByTime(5000) })
+      expect(unseen()).toBe(true)
+      onScreen = () => null
+      act(() => { vi.advanceTimersByTime(5000) })
+      expect(unseen()).toBe(true)
+
+      // The covering screen closes, with nothing else changing in the panel.
+      onScreen = statusLine
+      act(() => { vi.advanceTimersByTime(1000) })
+      expect(unseen()).toBe(false)
       expect(status()).toBe('Disk full.')
-    } finally { vi.unstubAllGlobals() }
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
   })
 
   it('says a coordinator name is too long before an outing is assigned [DON-478]', async () => {
