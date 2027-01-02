@@ -15,6 +15,7 @@ const {
 if (parentPort === null) throw new Error('Mission replay map worker requires a parent message port.')
 
 let database = null
+const removalClock = workerData.removalClock ?? new Map()
 let snapshotStartedAt = 0
 let snapshotTimer = null
 
@@ -46,7 +47,7 @@ function readMapRequest(kind, query) {
   if (!database) {
     database = openMissionReplayDatabase(workerData.databasePath)
     enableGpxDisplay(database, workerData.gpxChecks)
-    enableBreadcrumbRemovalDisplay(database)
+    enableBreadcrumbRemovalDisplay(database, removalClock)
   }
   if (kind === 'finish') {
     releaseSnapshot()
@@ -73,7 +74,7 @@ parentPort.on('message', (message) => {
   try {
     const result = readMapRequest(message.kind, message.query)
     assertReplayResultBounded(result, message.query.trackLimit)
-    parentPort.postMessage({ type: 'complete', workerThreadId: threadId, result })
+    parentPort.postMessage({ type: 'complete', workerThreadId: threadId, result, removalClock })
   } catch (error) {
     const diagnostic = readReplayPagingDiagnostic(error)
     parentPort.postMessage({

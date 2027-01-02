@@ -2,6 +2,7 @@
 
 const { createHash, randomUUID } = require('node:crypto')
 
+const { readEarlierClocks } = require('./breadcrumb-removal-clock.cjs')
 const { IDENTITY_WORDS, createIdentityFlags, encodeIdentity } = require('./identity-flags.cjs')
 
 /**
@@ -85,16 +86,16 @@ function splitRemovalParts(deviceId, ids) {
  */
 function loadRemovalRecords(db, missionId) {
   const records = { headers: new Map(), pieces: new Map(), restores: new Map(), brokenHeaders: [], brokenRestores: [], reversals: [] }
-  for (const event of db.prepare(`SELECT rowid AS position, event_type, timestamp, details_json FROM mission_events
+  for (const event of db.prepare(`SELECT rowid AS position, id, event_type, timestamp, details_json FROM mission_events
     WHERE ${REMOVAL_EVENTS} AND event_type IN ('${REMOVED}', '${RESTORED}') ORDER BY event_type, +rowid`).iterate({ missionId })) {
     const details = parseDetails(event.details_json)
     const id = typeof details?.removal_id === 'string' ? details.removal_id : null
-    const { position, timestamp } = event
+    const { position, timestamp, id: eventId } = event
     if (event.event_type === REMOVED) {
       if (id === null) records.brokenHeaders.push(timestamp)
-      else records.headers.set(id, { ...summarise(details), timestamp, position })
+      else records.headers.set(id, { ...summarise(details), timestamp, position, eventId })
     } else if (id === null) records.brokenRestores.push(timestamp)
-    else records.restores.set(id, { timestamp, position, certainAfter: null })
+    else records.restores.set(id, { timestamp, position, eventId, certainAfter: null })
   }
   for (const piece of db.prepare(`SELECT rowid AS position, timestamp,
       CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.removal_id') END AS id,
@@ -141,12 +142,12 @@ function orphanSummary(pieces) {
  * passes its highest earlier reading, a put-back saved late cannot be placed
  * before or after a repeated time, so it must not cancel the removal.
  */
-function findRemovalClockReversals(db, missionId, records) {
-  const highest = db.prepare(`SELECT timestamp FROM mission_events WHERE mission_id = ? AND timestamp > ? AND rowid < ?
-    AND event_type <> 'mission_created' ORDER BY timestamp DESC LIMIT 1`).pluck()
-  for (const event of [...records.headers.values(), ...records.restores.values()]) {
-    const before = highest.get(missionId, event.timestamp, event.position)
-    if (before === undefined) continue
+function findRemovalClockReversals(db, missionId, records, clock) {
+  const changes = [...records.headers.values(), ...records.restores.values()]
+  const highest = readEarlierClocks(db, missionId, changes, clock)
+  for (const event of changes) {
+    const before = highest.get(event.position)
+    if (before === null || before <= event.timestamp) continue
     records.reversals.push(before)
     if ('certainAfter' in event) event.certainAfter = before
   }
@@ -206,10 +207,11 @@ function countLostSummaries(records, orphans, known) {
  * a past instant. Both share one index, and only removals in force are read.
  * A record that cannot be read in full is not applied: the breadcrumbs show,
  * and the count of unreadable records lets every surface warn about it.
+ * `clock` carries what earlier Replay reads learned about the laptop clock.
  */
-function readBreadcrumbRemovals(db, missionId, selectedTime = null) {
+function readBreadcrumbRemovals(db, missionId, selectedTime = null, clock = new Map()) {
   const records = loadRemovalRecords(db, missionId)
-  if (selectedTime !== null) findRemovalClockReversals(db, missionId, records)
+  if (selectedTime !== null) findRemovalClockReversals(db, missionId, records, clock)
   const flags = createIdentityFlags()
   const pieces = new Map()
   const removals = []
@@ -309,10 +311,11 @@ const displays = new WeakMap()
 
 /**
  * Only Replay's screen readers opt in. The archive proof never does, so its
- * sealed digest covers exactly the evidence it always has.
+ * sealed digest covers exactly the evidence it always has. `clock` is what earlier
+ * workers learned, and is updated for the next one.
  */
-function enableBreadcrumbRemovalDisplay(db) {
-  displays.set(db, { key: null, record: null })
+function enableBreadcrumbRemovalDisplay(db, clock = new Map()) {
+  displays.set(db, { key: null, record: null, clock })
 }
 
 /** Reads the removals for the selected instant once per connection and evidence generation. */
@@ -328,7 +331,7 @@ function readDisplay(db, input) {
     // Let the last instant go before reading the next, so two are never held.
     display.key = null
     display.record = null
-    display.record = readBreadcrumbRemovals(db, input.missionId, input.selectedTime)
+    display.record = readBreadcrumbRemovals(db, input.missionId, input.selectedTime, display.clock)
     display.key = key
   }
   return display.record

@@ -5,14 +5,13 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs')
 const { restoreMissionArchiveForReview } = require('../../electron/archive-restore.cjs')
-const { enableBreadcrumbRemovalDisplay } = require('../../electron/breadcrumb-removals.cjs')
-const { readMissionReplayState } = require('../../electron/mission-replay-query.cjs')
+const { runMissionReplayInWorker } = require('../../electron/mission-replay-runner.cjs')
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- exercises the untyped CommonJS store boundary
 type Any = any
 
@@ -26,6 +25,7 @@ const directories: string[] = []
 const stores: Any[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   for (const store of stores.splice(0)) {
     await store.prepareClose().catch(() => undefined)
     store.close()
@@ -129,7 +129,7 @@ it('carries a removal through finish, archive, cleanup and an authorised correct
   expect(read(live, 'SELECT * FROM positions ORDER BY id')).toEqual(positions)
 }, 120_000)
 
-it('seals a store upgraded from an earlier release, and its archive still shows what was removed', async () => {
+it('seals a store upgraded from an earlier release, and its archive still shows what was removed and that the clock went back', async () => {
   const userDataPath = mkdtempSync(path.join(realpathSync(tmpdir()), 'sar-crumb-upgraded-'))
   directories.push(userDataPath)
   const live = path.join(userDataPath, 'mission-store.sqlite')
@@ -149,7 +149,14 @@ it('seals a store upgraded from an earlier release, and its archive still shows 
   store = openStore(userDataPath)
   await store.resumeMission(missionId).catch(() => undefined)
   const preview = await store.previewBreadcrumbRemoval({ missionId, mode: 'points', points: [{ lon: -9.6, lat: 52, radiusMetres: 20 }] })
-  await store.confirmBreadcrumbRemoval({ missionId, token: preview.token, reason: 'Drive to the site' })
+  const { removalId } = await store.confirmBreadcrumbRemoval({ missionId, token: preview.token, reason: 'Drive to the site' })
+  const [{ timestamp: removedAt }] = read(live, "SELECT timestamp FROM mission_events WHERE event_type = 'breadcrumbs_removed'")
+  // The laptop clock goes back an hour, and the breadcrumbs are put back before it is corrected.
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(removedAt) - 3_600_000 })
+  await store.restoreBreadcrumbRemoval({ missionId, removalId })
+  vi.useRealTimers()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(read(live, "SELECT name FROM sqlite_master WHERE name = 'idx_mission_events_replay'")).toEqual([])
   await store.finishMission(missionId)
   const { archive } = await store.finalizeMission(missionId, CUSTODY)
   const ticket = store.issueMissionArchiveReviewTicket(archive.id)
@@ -158,11 +165,17 @@ it('seals a store upgraded from an earlier release, and its archive still shows 
       archiveDirectory: path.join(userDataPath, 'archives'), reviewRoot: path.join(userDataPath, 'archive-review') },
     secretBytes: Buffer.from(CUSTODY.passphrase, 'utf8'), cancellationFlag: new Int32Array(new SharedArrayBuffer(4)),
   })
-  const sealed = new Database(path.join(sessionDirectory, 'mission-store.sqlite'), { readonly: true })
-  try {
-    enableBreadcrumbRemovalDisplay(sealed)
-    const selectedTime = new Date().toISOString()
-    const shown = readMissionReplayState(sealed, { missionId, selectedTime, trackLimit: 10, objectLimit: 10 })
-    expect(shown.tracks.map((row: Any) => [row.lon, row.map_removal ?? 'shown']).sort()).toEqual([[-9.6, 'removed'], [-9.7, 'shown']])
-  } finally { sealed.close() }
+  const databasePath = path.join(sessionDirectory, 'mission-store.sqlite')
+  const replay = async (selectedTime: string) => {
+    const shown = await runMissionReplayInWorker({ databasePath, archiveReview: true, archiveSessionDirectory: sessionDirectory, kind: 'state',
+      query: { missionId, selectedTime, trackLimit: 10, objectLimit: 10 } })
+    return [shown.tracks.map((row: Any) => [row.lon, row.map_removal ?? 'shown']).sort(),
+      shown.limitations.filter((row: Any) => row.code.startsWith('breadcrumb_removal')).map((row: Any) => [row.code, row.count])]
+  }
+  const warning = [['breadcrumb_removal_clock_put_back', 1]]
+  // Asked twice, because the second worker is given what the first one learned.
+  for (let seek = 0; seek < 2; seek += 1) {
+    expect(await replay(removedAt)).toEqual([[[-9.6, 'removed'], [-9.7, 'shown']], warning])
+    expect(await replay(new Date().toISOString())).toEqual([[[-9.6, 'shown'], [-9.7, 'shown']], warning])
+  }
 }, 60_000)

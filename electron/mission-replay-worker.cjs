@@ -23,7 +23,8 @@ function run() {
       archiveReview: workerData.archiveReview === true,
     })
     const display = enableGpxDisplay(database, workerData.gpxChecks)
-    enableBreadcrumbRemovalDisplay(database)
+    const removalClock = workerData.removalClock ?? new Map()
+    enableBreadcrumbRemovalDisplay(database, removalClock)
     const archiveSessionDirectory = workerData.archiveReview === true ? workerData.archiveSessionDirectory : undefined
     const result = workerData.kind === 'chunk'
       ? readMissionReplayTrackChunk(database, workerData.query)
@@ -33,7 +34,7 @@ function run() {
           ? readMissionReplayFilterPage(database, workerData.query)
           : readMissionReplayState(database, workerData.query, archiveSessionDirectory)
     assertReplayResultBounded(result, workerData.query.trackLimit)
-    parentPort.postMessage({ type: 'complete', workerThreadId: threadId, result, gpxChecks: display.additions })
+    parentPort.postMessage({ type: 'complete', workerThreadId: threadId, result, gpxChecks: display.additions, removalClock })
   } catch (error) {
     const diagnostic = readReplayPagingDiagnostic(error)
     parentPort.postMessage({

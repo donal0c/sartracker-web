@@ -2,6 +2,7 @@ const path = require('node:path')
 const { Worker } = require('./mission-worker.cjs')
 const {
   createAbortError,
+  removalClocks,
   reportPagingFailure,
   replayGpxChecks,
   safeMessage,
@@ -92,6 +93,7 @@ function createMissionReplayMapReader(input) {
     else if (failure !== null) retire()
     else setTimer(retire, page.kind === 'finish' ? FINISHED_IDLE_LIMIT_MS : input.idleLimitMs ?? IDLE_LIMIT_MS)
     if (failure === null) {
+      removalClocks.keep(input.databasePath, input.missionId, message.removalClock)
       page.resolve(message.result)
       return
     }
@@ -104,6 +106,7 @@ function createMissionReplayMapReader(input) {
     const options = { workerData: {
       databasePath: input.databasePath,
       ...replayGpxChecks(input.databasePath),
+      ...removalClocks.give(input.databasePath, input.missionId),
       snapshotLimitMs: input.snapshotLimitMs ?? SNAPSHOT_LIMIT_MS,
     } }
     worker = input.createWorker?.(options) ?? new Worker(DEFAULT_WORKER_PATH, options)
