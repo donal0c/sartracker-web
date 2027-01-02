@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { createParticipationScope } from '../../src/features/participants/participation-scope'
+import { createParticipationScope, createParticipationScopePublisher } from '../../src/features/participants/participation-scope'
 import { hasSuspectTrail } from '../../src/features/workspace/trail-display-problem'
 import type {
   GroupMembershipEvent,
@@ -19,6 +19,30 @@ describe('participation scope [DON-271]', () => {
       status: 'unknown' as const, last_seen: prior.timestamp, suspect_contact: true as const }
     expect(scope.filterSnapshot({ devices: [device], positions: [prior], breadcrumbs: [prior] }, now))
       .toMatchObject({ devices: [{ last_seen: null }], positions: [], breadcrumbs: [] })
+  })
+  it('keeps one rule for who took part while only backfill progress moves, and a new one when any time changes', () => {
+    const publish = createParticipationScopePublisher()
+    const from = '2026-08-20T08:00:00.000Z'
+    const checkpoint = (window_to: string, reconciled_until: string) => ({
+      traccar_device_id: '11', window_from: from, window_to, reconciled_until }) as ParticipantBackfillCheckpoint
+    const people = () => [participant({ effective_from: '2026-08-20T09:00:00.000Z' }),
+      participant({ id: 'team', kind: 'group', traccar_device_id: null, mission_team_id: 'team-101' })]
+    const base = { participants: people(), membershipEvents: [membership({ sequence: 1 })],
+      backfillCheckpoints: [checkpoint('2026-08-20T08:30:00.000Z', from)] }
+    const first = publish(base).includesAt
+    // Every read gives fresh rows, even when they say the same.
+    expect(publish({ ...base, participants: people(),
+      backfillCheckpoints: [checkpoint('2026-08-20T08:30:00.000Z', '2026-08-20T08:20:00.000Z')] }).includesAt).toBe(first)
+    expect(first('11', '2026-08-20T08:45:00.000Z')).toBe(false)
+    const wider = publish({ ...base, backfillCheckpoints: [checkpoint('2026-08-20T08:50:00.000Z', from)] }).includesAt
+    expect(wider('11', '2026-08-20T08:45:00.000Z')).toBe(true)
+    // The first start moves, which no break in a line would show.
+    const earlier = publish({ ...base, participants: [participant({ effective_from: '2026-08-20T08:40:00.000Z' }), people()[1]!] }).includesAt
+    expect(earlier('11', '2026-08-20T08:45:00.000Z')).toBe(true)
+    const ended = publish({ ...base, participants: [participant({ removed_at: '2026-08-20T10:00:00.000Z' }), people()[1]!] }).includesAt
+    expect(ended('11', '2026-08-20T10:30:00.000Z')).toBe(false)
+    const left = publish({ ...base, membershipEvents: [membership({ sequence: 1 }), membership({ sequence: 2, change: 'left' })] }).includesAt
+    expect(left).not.toBe(ended)
   })
   it('reuses unchanged trails only for the same live selection and history [DON-427]', () => {
     const scope = createParticipationScope({

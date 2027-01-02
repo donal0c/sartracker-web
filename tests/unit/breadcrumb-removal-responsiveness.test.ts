@@ -10,12 +10,30 @@ import { createBreadcrumbRemovalFeatures } from '../../src/features/breadcrumb-r
 import { createRemovedTrails, cutRemovedTrails } from '../../src/features/breadcrumb-removals/removed-trails'
 import { hashFix, hashSourceId } from '../../shared/fix-identity.mjs'
 import { createTrailBoundaries } from '../../shared/trail-path.mjs'
+import { syncTrackingOverlay } from '../../src/features/tracking/sync-tracking-overlay'
+import { createFakeSourceEvents } from '../support/fake-source-events'
 import { assertReleaseResponsiveness } from '../support/release-responsiveness'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs')
 const { readTrailBoundaries } = require('../../electron/trail-boundaries.cjs')
+
+/** Only what the tracking layer needs of a map, counting partial updates. */
+function createSourceMap() {
+  let updates = 0
+  const made = new Map<string, object>()
+  const layers = new Map<string, object>()
+  return {
+    updates: () => updates,
+    getSource: (id: string) => made.get(id),
+    addSource: (id: string) => made.set(id, { ...createFakeSourceEvents(), setData: () => undefined, updateData: () => { updates += 1 },
+      loadTile: async () => undefined, abortTile: async () => undefined, unloadTile: async () => undefined }),
+    getLayer: (id: string) => layers.get(id), addLayer: (layer: { id: string }) => layers.set(layer.id, layer),
+    getFilter: () => undefined, setFilter: () => undefined, getPaintProperty: () => undefined, setPaintProperty: () => undefined,
+    isSourceLoaded: () => true, refreshTiles: () => undefined,
+  }
+}
 
 const START = Date.parse('2026-12-01T08:00:00.000Z')
 const PEOPLE = 20
@@ -70,14 +88,15 @@ it('removes, reads and puts back the most breadcrumbs allowed without holding up
     const crumb = (person: number, index: number) => ({ id: `${person}-${index}`, device_id: `d${person}`, lat: 52, lon: -9 + index * 1e-5,
       timestamp: new Date(START + index * 1_000 + 500).toISOString(), accuracy: 5 }) as never
     const stored = Array.from({ length: 4_500 }, (_, index) => index)
-    const long = createRemovedTrails({ ...read.value, devices: read.value.devices.map((device: { deviceId: string }) => {
+    const longState = { ...read.value, devices: read.value.devices.map((device: { deviceId: string }) => {
       const person = device.deviceId.slice(1)
       return { ...device, trail: {
         known: Float64Array.from(Array.from({ length: EACH }, (_, index) => hashFix(`${person}-${index}`, START + index * 1_000 + 500, -9 + index * 1e-5, 52))).sort(),
         sources: Float64Array.from(stored, index => hashSourceId(`${person}-${index}`)), times: Float64Array.from(stored, index => START + index * 1_000 + 500),
         xy: Float64Array.from(stored.flatMap(index => [-9 + index * 1e-5, 52])), accuracy: new Float64Array(4_500).fill(5), jumps: new Uint8Array(4_500),
       } }
-    }) })!
+    }) }
+    const long = createRemovedTrails(longState)!
     let trail = Array.from({ length: PEOPLE * 5_000 }, (_, index) => crumb(Math.floor(index / 5_000), index % 5_000))
     const line = step(() => long.draw(trail))
     let poll = 0
@@ -86,12 +105,24 @@ it('removes, reads and puts back the most breadcrumbs allowed without holding up
       poll = Math.max(poll, step(() => long.draw(trail)))
     }
     expect(long.draw(trail)).toHaveLength(PEOPLE * 4_510)
+    // Storage answers again with no new fix: the whole step from that answer to the map's partial update.
+    const shared = { devices: [], positions: [], breadcrumbs: trail }
+    const show = (removedTrails: typeof long) => ({ ...shared, removedTrails,
+      trailBoundaries: cutRemovedTrails(createTrailBoundaries([], [], [], [], []), removedTrails) }) as never
+    const map = createSourceMap()
+    syncTrackingOverlay(map as never, show(long), [], [], true)
+    const reread = step(() => syncTrackingOverlay(map as never, show(createRemovedTrails(longState)!), [], [], true))
+    expect(map.updates()).toBe(1)
+    const unchanged = show(long)
+    syncTrackingOverlay(map as never, unchanged, [], [], true)
+    const idle = step(() => syncTrackingOverlay(map as never, unchanged, [], [], true))
+    expect(map.updates()).toBe(2)
     const steps = {
       pieces,
       preview: preview.longest, confirm: confirm.longest, read: read.longest,
       index: step(() => createRemovedTrails(read.value)),
       cuts: step(() => { for (let person = 0; person < PEOPLE; person += 1) cuts(`d${person}`) }),
-      line, poll,
+      line, poll, reread, idle,
       overlay: step(() => structuredClone(createBreadcrumbRemovalFeatures({ record: read.value, preview: null, showRemoved: true,
         draft: { mode: 'outside_areas', areaIds: [], spots: [], deviceIds: null, from: '', to: '', reason: '' } }))),
       restore: (await held(() => store.restoreBreadcrumbRemoval({ missionId, removalId: confirm.value.removalId }))).longest,

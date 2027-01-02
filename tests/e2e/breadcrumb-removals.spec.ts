@@ -116,6 +116,65 @@ test('removes breadcrumbs outside an area after a preview, and puts them back', 
   await expect.poll(() => drawnAt(page, MIDDLE_OF_DRIVE, LIVE_LINE)).toBe(true)
 })
 
+test('draws a late breadcrumb on a long line as soon as storage is reread, with no new poll, then undoes the removal', async ({ page }) => {
+  const LATE = [-9.738, 52.0105]
+  const panel = await chooseOutsideArea(page)
+  await panel.getByTestId('breadcrumb-removal-reason').fill('Driving to the site')
+  await panel.getByTestId('breadcrumb-removal-confirm').click()
+  await expect(panel.getByTestId('breadcrumb-removals-count')).toContainText('2 breadcrumbs removed from the map')
+  // A long walk before the drive. Storage holds one fix of it that the live trail has thinned away.
+  await page.evaluate(async late => {
+    const { useTrackingStore } = await import('/src/features/tracking/tracking-store.ts')
+    const { useBreadcrumbRemovalStore } = await import('/src/features/breadcrumb-removals/breadcrumb-removal-runtime.ts')
+    const { hashFix, hashSourceId } = await import('/shared/fix-identity.mjs')
+    const { snapshot } = useTrackingStore.getState()
+    const { useParticipantStore } = await import('/src/features/participants/participant-store.ts')
+    const start = Date.parse(snapshot.breadcrumbs[0]!.timestamp)
+    // The walk fills the time since this person joined. Stored fixes from before that are rightly left out.
+    const joined = Date.parse(useParticipantStore.getState().participants.find(person => person.traccar_device_id === 'alpha')!.effective_from)
+    const step = (start - joined) / 4_996
+    const walk = Array.from({ length: 4_994 }, (_, index) => ({ ...snapshot.breadcrumbs[0]!, id: `walk-${index}`,
+      lon: -9.743 + index * 2e-6, lat: 52.0095, timestamp: new Date(start - (4_994 - index) * step).toISOString() }))
+    useTrackingStore.setState({ snapshot: { ...snapshot, breadcrumbs: [...walk, ...snapshot.breadcrumbs] } })
+    const { boundary } = useBreadcrumbRemovalStore.getState()
+    const ownRead = boundary!.readBreadcrumbRemovals
+    const removed = new Set(['trail-2', 'trail-3'])
+    const kept = [...walk, ...snapshot.breadcrumbs].filter(fix => !removed.has(fix.id))
+    const line = (rows: typeof kept) => ({
+      known: Float64Array.from(rows, fix => hashFix(fix.id, Date.parse(fix.timestamp), fix.lon, fix.lat)).sort(),
+      sources: Float64Array.from(rows, fix => hashSourceId(fix.id)), times: Float64Array.from(rows, fix => Date.parse(fix.timestamp)),
+      xy: Float64Array.from(rows.flatMap(fix => [fix.lon, fix.lat])), accuracy: new Float64Array(rows.length).fill(5), jumps: new Uint8Array(rows.length),
+    })
+    const withLate = [...kept]
+    withLate.splice(2_500, 0, { ...walk[2_500]!, id: 'late', lon: late[0]!, lat: late[1]!, timestamp: new Date(Date.parse(walk[2_500]!.timestamp) - step / 2).toISOString() })
+    const answer = (trail: ReturnType<typeof line>) => async (missionId: string) => {
+      const record = await ownRead(missionId)
+      return { ...record, devices: record.devices.map(device => ({ ...device, trail })) }
+    }
+    Object.assign(window, {
+      storedLine: async (late: boolean) => {
+        boundary!.readBreadcrumbRemovals = answer(line(late ? withLate : kept))
+        const before = useTrackingStore.getState().snapshot
+        await useBreadcrumbRemovalStore.getState().controller!.refresh()
+        return useTrackingStore.getState().snapshot === before
+      },
+      ownStorage: () => { boundary!.readBreadcrumbRemovals = ownRead },
+    })
+  }, LATE)
+  const reread = (late: boolean) => page.evaluate(late => (window as unknown as { storedLine: (late: boolean) => Promise<boolean> }).storedLine(late), late)
+  expect(await reread(false)).toBe(true)
+  await expect.poll(() => drawnAt(page, [-9.7395, 52.0095], LIVE_LINE)).toBe(true)
+  await expect.poll(() => drawnAt(page, LATE, LIVE_LINE)).toBe(false)
+  expect(await reread(true)).toBe(true)
+  await expect.poll(() => drawnAt(page, LATE, LIVE_LINE)).toBe(true)
+  await expect.poll(() => drawnAt(page, MIDDLE_OF_DRIVE, LIVE_LINE)).toBe(false)
+
+  await page.evaluate(() => (window as unknown as { ownStorage: () => void }).ownStorage())
+  await panel.getByRole('button', { name: 'Put back on the map' }).click()
+  await expect.poll(() => drawnAt(page, MIDDLE_OF_DRIVE, LIVE_LINE)).toBe(true)
+  await expect.poll(() => drawnAt(page, [-9.7395, 52.0095], LIVE_LINE)).toBe(true)
+})
+
 test('removes one clicked breadcrumb in dots, and a drag or the current position is never a choice', async ({ page }) => {
   await page.evaluate(async () => {
     const { useTrackingStyleStore } = await import('/src/features/tracking/tracking-style-store.ts')

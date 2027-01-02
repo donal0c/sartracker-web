@@ -5,6 +5,7 @@ import path from 'node:path'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
 
+import type { GeoJSONSourceDiff } from 'maplibre-gl'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createTrailBoundaries } from '../../shared/trail-path.mjs'
@@ -12,8 +13,10 @@ import { createRemovedTrails, cutRemovedTrails } from '../../src/features/breadc
 import { createBreadcrumbAccumulator } from '../../src/features/tracking/breadcrumb-accumulator'
 import { gpsJumpDevices } from '../../src/features/tracking/gps-jump'
 import { selectNewestKnownFixes } from '../../src/features/tracking/newest-known-fix'
-import { createBreadcrumbFeatureCollection } from '../../src/features/tracking/tracking-geojson'
+import { syncTrackingOverlay } from '../../src/features/tracking/sync-tracking-overlay'
+import { createBreadcrumbFeatureCollection, createTrackingFeatureCollection } from '../../src/features/tracking/tracking-geojson'
 import type { NormalizedTrackingPosition, TrackingSnapshot } from '../../src/features/tracking/tracking-types'
+import { createFakeSourceEvents } from '../support/fake-source-events'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
@@ -424,4 +427,106 @@ describe('a long line that follows whatever the live map holds', () => {
     expect(old.filter(ref => ref.deref() !== undefined)).toHaveLength(0)
     expect(removed!.draw([])).toEqual([])
   })
+})
+
+/** A map that keeps what its tracking source really holds after each full or partial update, as MapLibre does. */
+function createMapSource() {
+  const nobody: readonly [] = []
+  const held = new Map<string, GeoJSON.Feature>()
+  const sent: string[][] = []
+  const replace = (data: GeoJSON.FeatureCollection) => {
+    held.clear()
+    for (const feature of data.features) held.set(String(feature.id), feature)
+  }
+  const source = {
+    ...createFakeSourceEvents(), setData: replace,
+    updateData: ({ remove = [], add = [] }: GeoJSONSourceDiff) => {
+      for (const id of remove) held.delete(String(id))
+      for (const feature of add) held.set(String(feature.id), feature)
+      sent.push(add.map(feature => String(feature.properties?.deviceId)))
+    },
+    loadTile: async () => undefined, abortTile: async () => undefined, unloadTile: async () => undefined,
+  }
+  const sources = new Map<string, object>()
+  const layers = new Map<string, { filter?: unknown }>()
+  const map = {
+    getSource: (id: string) => sources.get(id),
+    addSource: (id: string, { data }: { data: GeoJSON.FeatureCollection }) => {
+      if (id === 'tracking') replace(data)
+      sources.set(id, id === 'tracking' ? source : { ...source, setData: () => undefined })
+    },
+    getLayer: (id: string) => layers.get(id), addLayer: (layer: { id: string }) => layers.set(layer.id, layer),
+    getFilter: () => undefined, setFilter: () => undefined, getPaintProperty: () => undefined, setPaintProperty: () => undefined,
+    isSourceLoaded: () => true, refreshTiles: () => undefined,
+  }
+  const byId = (features: Iterable<GeoJSON.Feature>) => [...features].sort((a, b) => String(a.id).localeCompare(String(b.id)))
+  return {
+    /** People whose features each partial update sent. */
+    sent,
+    /** Draws one snapshot, and checks the source holds what a map opened fresh on it would. */
+    show(breadcrumbs: readonly NormalizedTrackingPosition[], removedTrails: ReturnType<typeof createRemovedTrails>): Spot[] {
+      const snapshot = {
+        devices: nobody, positions: nobody, breadcrumbs, removedTrails,
+        trailBoundaries: cutRemovedTrails(createTrailBoundaries([], [], [], [], []), removedTrails),
+      } as unknown as TrackingSnapshot
+      syncTrackingOverlay(map as never, snapshot, [], [], true)
+      expect(byId(held.values())).toEqual(byId(createTrackingFeatureCollection(snapshot, GAP_MS).features))
+      return [...held.values()].filter(feature => /^breadcrumb-(line|lone-fix):/u.test(String(feature.id)))
+        .flatMap(({ geometry }) => (geometry.type === 'Point' ? [geometry.coordinates] : (geometry as GeoJSON.LineString).coordinates) as Spot[])
+    },
+  }
+}
+
+describe('what the map source holds while storage and the live trail change', () => {
+  const STRAY = -9.5
+  const LATE: Spot = [-9.69, 52.03]
+  const walk = (count: number) => Array.from({ length: count }, (_, index) => index === count / 2
+    ? fix(index * 10, STRAY) : fix(index * 10, -9.7 + (index % 50) * 4e-4, 52 + Math.floor(index / 50) * 4e-4, `w${index}`))
+
+  it.each([['long', 10_000], ['short', 300]])('follows a late fix, a background reread and undo on a %s trail, with no further poll', async (_name, count) => {
+    const mission = await open(walk(count))
+    const removalId = await mission.remove([STRAY, 52])
+    const { breadcrumbs, accumulator } = await mission.restart()
+    const read = async () => createRemovedTrails(await mission.store().readBreadcrumbRemovals(mission.missionId))
+    const first = await read()
+    const map = createMapSource()
+    expect(map.show(breadcrumbs, first)).not.toContainEqual([STRAY, 52])
+
+    // One late fix beside the removal, and enough new ones to set off a reread.
+    const arrivals = [fix(count * 5 - 5, ...LATE, 'late'),
+      ...Array.from({ length: 301 }, (_, index) => fix(count * 10 + index * 10, -9.68, 52.03 + index * 1e-5, `n${index}`))]
+    await mission.store().addPositionsBulk({ mission_id: mission.missionId, positions: arrivals })
+    const live = accumulator.append(arrivals.map(toLive)).positions
+    map.show(live, first)
+    const second = await read()
+    expect(second!.key).toBe(first!.key)
+    expect(map.show(live, second)).toContainEqual(LATE)
+    // An unchanged redraw sends nothing.
+    const sent = map.sent.length
+    map.show(live, second)
+    expect(map.sent).toHaveLength(sent)
+
+    await mission.store().restoreBreadcrumbRemoval({ missionId: mission.missionId, removalId })
+    const undone = map.show(live, await read())
+    expect(undone).toContainEqual([STRAY, 52])
+  }, 30_000)
+
+  it('follows a reread and a narrower search when the live list is the very same, and resends nobody else', async () => {
+    const mission = await open(walk(300))
+    await mission.remove([STRAY, 52])
+    const { breadcrumbs } = await mission.restart()
+    const state = await mission.store().readBreadcrumbRemovals(mission.missionId)
+    const other = [1, 2].map(index => ({ ...breadcrumbs[index]!, id: `o${index}`, device_id: 'b' }))
+    const live = [...breadcrumbs, ...other]
+    const map = createMapSource()
+    // The stored line may keep a fix the live trail has let go of.
+    const [device] = state.devices
+    const trail = device.trail
+    const moved = Float64Array.from(trail.xy as Float64Array)
+    moved.set(LATE, 20)
+    map.show(live, createRemovedTrails(state))
+    expect(map.show(live, createRemovedTrails({ ...state, devices: [{ ...device, trail: { ...trail, xy: moved } }] }))).toContainEqual(LATE)
+    expect(map.show(live, createRemovedTrails(state, (_id, timestamp) => timestamp >= at(1_000)))).not.toContainEqual([breadcrumbs[0]!.lon, breadcrumbs[0]!.lat])
+    expect(map.sent.flat()).not.toContain('b')
+  }, 30_000)
 })

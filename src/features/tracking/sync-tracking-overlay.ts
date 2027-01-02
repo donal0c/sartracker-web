@@ -530,10 +530,12 @@ function syncIncrementalTrackingSource(
     return
   }
 
-  const changedBreadcrumbDeviceIds = findChangedBreadcrumbDeviceIds(
-    previous.snapshot.breadcrumbs,
-    snapshot.breadcrumbs,
-  )
+  const changedBreadcrumbDeviceIds = new Set([
+    ...findChangedBreadcrumbDeviceIds(previous.snapshot.breadcrumbs, snapshot.breadcrumbs),
+    // Storage can answer with a different line while the removals and the live list stay the same.
+    ...(previous.snapshot.removedTrails === snapshot.removedTrails ? [] :
+      [...previous.snapshot.removedTrails?.deviceIds ?? [], ...snapshot.removedTrails?.deviceIds ?? []]),
+  ])
   // History can supply the newest marker fix even when the current poll is unchanged.
   const deviceFeaturesChanged = changedBreadcrumbDeviceIds.size > 0 ||
     JSON.stringify(previous.snapshot.gpsJumpDeviceIds) !== JSON.stringify(snapshot.gpsJumpDeviceIds) ||
@@ -547,11 +549,12 @@ function syncIncrementalTrackingSource(
   const deviceFeatureIds = readFeatureIds(add)
 
   const lineFeatureIdsByDevice = new Map(previous.lineFeatureIdsByDevice)
-  for (const deviceId of changedBreadcrumbDeviceIds) {
+  // One pass over the whole list, however many people changed.
+  const changedBreadcrumbs = new Map([...changedBreadcrumbDeviceIds].map(deviceId =>
+    [deviceId, [] as TrackingSnapshot['breadcrumbs'][number][]] as const))
+  for (const breadcrumb of snapshot.breadcrumbs) changedBreadcrumbs.get(breadcrumb.device_id)?.push(breadcrumb)
+  for (const [deviceId, deviceBreadcrumbs] of changedBreadcrumbs) {
     remove.push(...(previous.lineFeatureIdsByDevice.get(deviceId) ?? []))
-    const deviceBreadcrumbs = snapshot.breadcrumbs.filter(
-      (breadcrumb) => breadcrumb.device_id === deviceId,
-    )
     const lineFeatures = createMapTrailFeatures(
       { ...snapshot, breadcrumbs: deviceBreadcrumbs },
       DEFAULT_BREADCRUMB_LINE_GAP_THRESHOLD_MS,

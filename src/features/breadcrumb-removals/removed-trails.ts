@@ -10,6 +10,8 @@ type Breadcrumbs = readonly NormalizedTrackingPosition[]
 /** What the live line leaves out. Never given to markers, alerts or saved records. */
 export type RemovedTrails = {
   readonly key: string
+  /** People with a removed fix. Only their lines can change when storage is read again. */
+  readonly deviceIds: readonly string[]
   /**
    * The breadcrumbs to draw for this live trail. The answer depends only on
    * this trail and what storage reported, never on an earlier trail, so a
@@ -38,6 +40,7 @@ export function createRemovedTrails(state: BreadcrumbRemovalState | null, includ
   const drawn = new WeakMap<Breadcrumbs, Breadcrumbs>()
   return {
     key: `${state.missionId}:${state.revision}`,
+    deviceIds: [...devices.keys()],
     draw(breadcrumbs) {
       const known = drawn.get(breadcrumbs)
       if (known !== undefined) return known
