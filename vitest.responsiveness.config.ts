@@ -11,6 +11,7 @@ export default defineConfig({
     include: [
       'tests/unit/breadcrumb-accumulator.test.ts',
       'tests/unit/breadcrumb-pr6-qualification-script.test.ts',
+      'tests/unit/breadcrumb-removal-responsiveness.test.ts',
       'tests/unit/electron-archive-family-resource-lane.test.ts',
       'tests/unit/electron-archive-plaintext-sweep-integration.test.ts',
       'tests/unit/electron-archive-registry.test.ts',

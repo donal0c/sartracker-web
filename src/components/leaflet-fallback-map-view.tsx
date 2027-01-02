@@ -22,6 +22,8 @@ import {
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { useMarkerStore } from '../features/markers/marker-store'
+import { createRemovalHighlightLayer } from '../features/breadcrumb-removals/breadcrumb-removal-leaflet'
+import { useBreadcrumbRemovalStore } from '../features/breadcrumb-removals/breadcrumb-removal-runtime'
 import { useMapDots, useTrailSnapshot } from '../features/map/use-trail-snapshot'
 import { useVisibleDayItems } from '../features/outings/day-items'
 import { useTrackingStylePreferences } from '../features/tracking/tracking-style-store'
@@ -68,6 +70,9 @@ export function LeafletFallbackMapView() {
   )
 
   const trackingSnapshot = useTrailSnapshot()
+  const removalPreview = useBreadcrumbRemovalStore(state => state.preview)
+  const removalRecord = useBreadcrumbRemovalStore(state => state.record)
+  const showRemoved = useBreadcrumbRemovalStore(state => state.showRemoved)
   const targetId = useMapTargetStore(state => state.activeTarget?.id)
   const trackingStyle = useTrackingStylePreferences()
   const exactBreadcrumbDotState = useMapDots(trackingSnapshot)
@@ -177,6 +182,13 @@ export function LeafletFallbackMapView() {
     store.markTargetAttached(target.id)
     return () => { ring.remove() }
   }, [targetId])
+
+  useEffect(() => {
+    const layer = createRemovalHighlightLayer(removalPreview, showRemoved ? removalRecord : null)
+    if (layer === null || mapRef.current === null) return
+    layer.addTo(mapRef.current)
+    return () => { layer.remove() }
+  }, [removalPreview, removalRecord, showRemoved])
 
   useEffect(() => {
     const layerGroup = overlayGroupRef.current

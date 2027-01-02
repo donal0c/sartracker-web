@@ -114,13 +114,17 @@ export function isGpsJump(a, b, elapsedMs) {
  * Stream one device in timestamp order. Keep a gap separate from both real
  * runs, including their end points. Never bridge a deliberate boundary.
  * The worker can release every SQLite row as soon as its successor arrives.
+ * `removedAt` lists in order the moments at which a fix was taken off the map.
+ * Nothing is joined across one, nor to another fix at that same moment, whose
+ * order is arbitrary.
  */
-export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILENCE_MS) {
+export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILENCE_MS, removedAt = []) {
   const parts = []
   const invalidBoundaries = boundaries.some(time => !Number.isFinite(time))
   let previous
   let previousTime
   let boundary = 0
+  let removal = 0
   let coordinates
   for (const row of rows) {
     if (row.lat === 0 && row.lon === 0) {
@@ -131,12 +135,15 @@ export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILE
     const elapsed = time - previousTime
     // Restart the search after corrupt or out-of-order cache rows.
     const ordered = Number.isFinite(elapsed) && elapsed >= 0
-    if (!ordered) boundary = 0
-    else {
+    if (!ordered) {
+      boundary = 0
+      removal = 0
+    } else {
       while (boundary < boundaries.length && boundaries[boundary] <= previousTime) boundary++
+      while (removal < removedAt.length && removedAt[removal] < previousTime) removal++
     }
     const interrupted = invalidBoundaries || !ordered || boundaries[boundary] <= time ||
-      row.trail_jump_before || isGpsJump(previous, row, elapsed) ||
+      removedAt[removal] <= time || row.trail_jump_before || isGpsJump(previous, row, elapsed) ||
       (elapsed >= CHECK_IN_MS && (row.trail_spacing_unverified || previous.trail_spacing_unverified))
     const gap = !interrupted && elapsed >= CHECK_IN_MS && fartherThan(previous, row, 25)
     const point = [row.lon, row.lat]

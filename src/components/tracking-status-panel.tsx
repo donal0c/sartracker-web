@@ -25,6 +25,8 @@ import { useCoverageFilterStore } from '../features/tracking/coverage-filter-sto
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
 import { getEffectiveTrackingVisible } from '../features/layers/effective-overlay-visibility'
 import { CoverageStatusPanel } from './coverage-status-panel'
+import { LiveBreadcrumbRemovals } from './live-breadcrumb-removals'
+import { useBreadcrumbRemovalStore } from '../features/breadcrumb-removals/breadcrumb-removal-runtime'
 import { getAppRuntimeController } from '../features/runtime/app-runtime-controller'
 import { PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED } from '../features/tracking/participant-history-retry'
 import { useMissionStore } from '../features/mission/mission-store'
@@ -313,6 +315,7 @@ function TrackingDetails(props: TrackingStatusPanelProps & {
   const trackingLive = status.mode === 'online' && !criticalTrustWarning
   const historyTransfer = status.savedHistoryTransfer?.missionId === missionId ? status.savedHistoryTransfer : undefined
   const simplified = props.variant === 'simplified'
+  const removedBreadcrumbCount = useBreadcrumbRemovalStore(state => state.missionId === missionId ? state.record?.hiddenCount ?? 0 : 0)
 
   return (
     <>
@@ -404,7 +407,10 @@ function TrackingDetails(props: TrackingStatusPanelProps & {
         Search day filters are on. Some trails may be hidden. Check Layers → Search days.
       </p>}
 
+      <LiveBreadcrumbRemovals />
+
       <CoverageStatusPanel
+        removedBreadcrumbCount={removedBreadcrumbCount}
         daysFiltered={daysFiltered}
         state={missionCoverageState}
         omittedDeviceCount={omittedCoverageDeviceCount}

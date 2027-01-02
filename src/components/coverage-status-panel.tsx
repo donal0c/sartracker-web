@@ -16,6 +16,8 @@ type CoverageStatusPanelProps = {
   readonly state: CoverageState
   readonly omittedDeviceCount: number
   readonly daysFiltered?: boolean
+  /** Breadcrumbs an operator has taken off the map. */
+  readonly removedBreadcrumbCount?: number
   readonly omittedOutingCount: number
   readonly unassignedOmitted: boolean
   readonly onRetry: () => void
@@ -59,7 +61,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
   const completenessUnverified = props.state.status !== 'complete' &&
     summary.drawnFixCount >= summary.totalFixCount
   const omissions = props.omittedDeviceCount + props.omittedOutingCount +
-    (props.daysFiltered ? 1 : 0) +
+    (props.daysFiltered ? 1 : 0) + (props.removedBreadcrumbCount ? 1 : 0) +
     (props.unassignedOmitted ? 1 : 0)
   // A failure or a stall outranks every temporary waiting message: the
   // operator must not read "still working" when the line has stopped
@@ -143,6 +145,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
           ) : attentionShown || (props.dotsOnly && props.state.status === 'complete') ? null : props.state.status === 'complete' ? (
             <CompleteSummary
               daysFiltered={props.daysFiltered === true}
+              removedBreadcrumbCount={props.removedBreadcrumbCount ?? 0}
               historyNote={historyNote}
               omittedDeviceCount={props.omittedDeviceCount}
               omittedOutingCount={props.omittedOutingCount}
@@ -316,6 +319,7 @@ function FetchParticipantHistory(props: {
 
 function CompleteSummary(props: {
   readonly daysFiltered: boolean
+  readonly removedBreadcrumbCount: number
   /** What may be missing from finished history; '' when nothing is known to be. */
   readonly historyNote: string
   readonly omittedDeviceCount: number
@@ -325,7 +329,7 @@ function CompleteSummary(props: {
   /** The sentence about current positions, which is never "live" while tracking is not [DON-375]. */
   readonly freshness: string
 }) {
-  const omitted = props.daysFiltered || props.omittedDeviceCount + props.omittedOutingCount > 0 ||
+  const omitted = props.daysFiltered || props.removedBreadcrumbCount > 0 || props.omittedDeviceCount + props.omittedOutingCount > 0 ||
     props.unassignedOmitted
   return (
     <div className="mt-1" data-testid="coverage-complete">
@@ -346,6 +350,7 @@ function CompleteSummary(props: {
 
 function formatOmissionSummary(props: {
   readonly daysFiltered?: boolean
+  readonly removedBreadcrumbCount: number
   readonly omittedDeviceCount: number
   readonly omittedOutingCount: number
   readonly unassignedOmitted: boolean
@@ -360,7 +365,11 @@ function formatOmissionSummary(props: {
       : [formatCount(props.omittedOutingCount, 'outing')]),
     ...(props.unassignedOmitted ? ['Outside outings'] : []),
   ]
-  return `${scopes.join(', ')} omitted.`
+  return [
+    ...(scopes.length > 0 ? [`${scopes.join(', ')} omitted.`] : []),
+    ...(props.removedBreadcrumbCount > 0
+      ? [`${props.removedBreadcrumbCount.toLocaleString('en-IE')} ${props.removedBreadcrumbCount === 1 ? 'breadcrumb' : 'breadcrumbs'} removed from the map.`] : []),
+  ].join(' ')
 }
 
 function formatCount(count: number, singular: string): string {

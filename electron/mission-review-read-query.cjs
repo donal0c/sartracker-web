@@ -7,6 +7,8 @@ const MAX_AUDIT_QUERY_LIMIT = 5_001
 const {
   assertMissionLiveReviewAvailable,
 } = require('./mission-live-review-access.cjs')
+// Long lists of fix IDs belong to a summary event that is listed.
+const { REMOVED_PART } = require('./breadcrumb-removals.cjs')
 const { summarizeOversizedCorrectionUnlock } = require('./archive-correction-unlock-event.cjs')
 const {
   deriveArchiveLifecycleEventId,
@@ -91,7 +93,7 @@ function listMissionReviewAuditEvents(database, input) {
   if (input.includeTelemetry) {
     return database.prepare(
       `SELECT * FROM mission_events
-       WHERE mission_id = ?
+       WHERE mission_id = ? AND event_type <> '${REMOVED_PART}'
        ORDER BY timestamp DESC, rowid DESC
        LIMIT ?`,
     ).all(input.missionId, input.auditLimit)
@@ -100,7 +102,7 @@ function listMissionReviewAuditEvents(database, input) {
   const placeholders = TELEMETRY_EVENT_TYPES.map(() => '?').join(', ')
   return database.prepare(
     `SELECT * FROM mission_events
-     WHERE mission_id = ? AND event_type NOT IN (${placeholders})
+     WHERE mission_id = ? AND event_type NOT IN (${placeholders}, '${REMOVED_PART}')
      ORDER BY timestamp DESC, rowid DESC
      LIMIT ?`,
   ).all(

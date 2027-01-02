@@ -61,7 +61,7 @@ const BROWSER_FILES = Object.freeze({
 })
 
 const STRICT_RESPONSIVENESS_FILES = Object.freeze([
-  'breadcrumb-accumulator', 'breadcrumb-pr6-qualification-script', 'electron-archive-family-resource-lane',
+  'breadcrumb-accumulator', 'breadcrumb-pr6-qualification-script', 'breadcrumb-removal-responsiveness', 'electron-archive-family-resource-lane',
   'electron-archive-plaintext-sweep-integration', 'electron-archive-registry', 'electron-cleanup-live-write-contention', 'electron-cleanup-retained-gpx',
   'electron-coverage-ledger', 'electron-history-piece-responsiveness', 'electron-mission-evidence-versioning', 'electron-mission-review-read-query-runner',
   'electron-search-operations-page', 'electron-startup-write-responsiveness', 'ingest-anomaly-outbox',

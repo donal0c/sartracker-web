@@ -4,6 +4,7 @@ const { assertReplayResultBounded } = require('./mission-replay-message-policy.c
 const { ArchiveReviewSourceError } = require('./archive-review-result-projection.cjs')
 const { openMissionReplayDatabase } = require('./mission-replay-database.cjs')
 const { enableGpxDisplay } = require('./gpx-replay-display.cjs')
+const { enableBreadcrumbRemovalDisplay } = require('./breadcrumb-removals.cjs')
 const { readReplayPagingDiagnostic } = require('./mission-replay-paging-diagnostic.cjs')
 const {
   readMissionReplayObjectChunk,
@@ -22,6 +23,7 @@ function run() {
       archiveReview: workerData.archiveReview === true,
     })
     const display = enableGpxDisplay(database, workerData.gpxChecks)
+    enableBreadcrumbRemovalDisplay(database)
     const archiveSessionDirectory = workerData.archiveReview === true ? workerData.archiveSessionDirectory : undefined
     const result = workerData.kind === 'chunk'
       ? readMissionReplayTrackChunk(database, workerData.query)

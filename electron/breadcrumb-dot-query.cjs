@@ -1,5 +1,6 @@
 const { createHash } = require('node:crypto')
 const { isStrictTrackingTimestamp } = require('./tracking-timestamp.cjs')
+const { prepareBreadcrumbFilter } = require('./breadcrumb-removals.cjs')
 const {
   compareStringsByCodeUnit,
 } = require('./deterministic-string-order.cjs')
@@ -18,7 +19,8 @@ END`
  *
  * This query is intentionally independent from the bounded line projection.
  * Every returned row is a durable source fix; no representative or geometric
- * substitution is permitted on this path.
+ * substitution is permitted on this path. Only fixes an operator removed from
+ * the map are left out, and the removal revision says which set was used.
  */
 function listExactBreadcrumbDotPage(db, input) {
   const query = normalizeQuery(input)
@@ -37,16 +39,19 @@ function listExactBreadcrumbDotPageSnapshot(db, query) {
     query.missionId,
     query.activeDeviceIds,
   )
-  const countDevicePositions = db.prepare(
+  const filter = prepareBreadcrumbFilter(db, query.missionId)
+  const prepareCount = (removedSql) => db.prepare(
     `SELECT COUNT(*) AS total
      FROM positions
      WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
-       AND timestamp >= ?`,
+       AND timestamp >= ?${removedSql}`,
   )
+  const countDevicePositions = prepareCount('')
   const totalPositionCount = deviceIds.reduce(
     (total, deviceId) =>
       total + Number(
-        countDevicePositions.get(query.missionId, deviceId, missionStart).total,
+        (filter.hasRemoved(deviceId) ? prepareCount(filter.sql(deviceId)) : countDevicePositions)
+          .get(query.missionId, deviceId, missionStart).total,
       ),
     0,
   )
@@ -71,7 +76,7 @@ function listExactBreadcrumbDotPageSnapshot(db, query) {
                 ${POSITION_IDENTITY_SQL} AS position_identity
          FROM positions
          WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
-           AND timestamp >= ?${pageSelection.whereSql}
+           AND timestamp >= ?${pageSelection.whereSql}${filter.sql(deviceId)}
          ORDER BY timestamp ${pageSelection.order},
                   position_identity ${pageSelection.order}
          LIMIT ?`,
@@ -100,6 +105,7 @@ function listExactBreadcrumbDotPageSnapshot(db, query) {
     ? false
     : hasPositionBeyond(
         db,
+        filter,
         query.missionId,
         missionStart,
         deviceIds,
@@ -110,6 +116,7 @@ function listExactBreadcrumbDotPageSnapshot(db, query) {
     ? false
     : hasPositionBeyond(
         db,
+        filter,
         query.missionId,
         missionStart,
         deviceIds,
@@ -120,7 +127,7 @@ function listExactBreadcrumbDotPageSnapshot(db, query) {
 
   return {
     ...(query.history === undefined ? {} : {
-      history: readOutsidePage(db, query, missionStart, deviceIds, positions, totalPositionCount),
+      history: readOutsidePage(db, filter, query, missionStart, deviceIds, positions, totalPositionCount),
     }),
     positions,
     totalPositionCount,
@@ -147,13 +154,15 @@ function listExactBreadcrumbDotPageSnapshot(db, query) {
  * navigation can have fixes on BOTH sides. While inspecting the same page
  * reuse both sides only if every inspected row still matches, the tail has
  * advanced strictly beyond the last timestamp and the count reconciles.
+ * A removal and a restore can cancel out in number, so any change to either
+ * also ends reuse.
  */
-function readOutsidePage(db, query, start, devices, page, total) {
+function readOutsidePage(db, filter, query, start, devices, page, total) {
   const expected = total - page.length
   const first = page[0]?.timestamp ?? null
   const last = page.at(-1)?.timestamp ?? null
   const ids = new Set(page.map((row) => row.id))
-  const previous = query.history
+  const previous = (query.history?.removalRevision ?? 0) === filter.revision ? query.history : undefined
   const pageKey = query.direction === 'latest' ? null : createHash('sha256')
     .update(JSON.stringify([query.missionId, query.activeDeviceIds, start, [...ids]])).digest('hex')
   const pinned = pageKey !== null && last !== null && previous?.pageKey === pageKey &&
@@ -178,11 +187,13 @@ function readOutsidePage(db, query, start, devices, page, total) {
     for (const [lower, upper] of ranges) {
       const after = upper === null && first !== null
       const strict = reuseBoth || (after && first === last)
-      const select = db.prepare(`SELECT id, lon, lat, timestamp FROM positions
+      const prepareSelect = (removedSql) => db.prepare(`SELECT id, lon, lat, timestamp FROM positions
         WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
-        AND timestamp ${strict ? '>' : '>='} ? ${upper === null ? '' : 'AND timestamp <= ?'}
+        AND timestamp ${strict ? '>' : '>='} ? ${upper === null ? '' : 'AND timestamp <= ?'}${removedSql}
         ORDER BY timestamp`)
+      const selectAll = prepareSelect('')
       for (const device of devices) {
+        const select = filter.hasRemoved(device) ? prepareSelect(filter.sql(device)) : selectAll
         let xy = []
         let times = []
         let before = true
@@ -211,6 +222,7 @@ function readOutsidePage(db, query, start, devices, page, total) {
       }
     }
     return { reused, count, beforeCount, blocks, reuseBoth,
+      ...(filter.revision === 0 ? {} : { removalRevision: filter.revision }),
       ...(pageKey && through ? { resume: { pageKey, through, outside: count } } : {}) }
   }
   let result = read(reuse)
@@ -332,14 +344,14 @@ function createDeviceCursorBoundary(direction, cursor, deviceId) {
   }
 }
 
-function hasPositionBeyond(db, missionId, missionStart, deviceIds, key, direction) {
+function hasPositionBeyond(db, filter, missionId, missionStart, deviceIds, key, direction) {
   return deviceIds.some((deviceId) => {
     const boundary = createDeviceCursorBoundary(direction, key, deviceId)
     return db.prepare(
       `SELECT 1 AS found
        FROM positions
        WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
-         AND timestamp >= ? AND ${boundary.sql}
+         AND timestamp >= ? AND ${boundary.sql}${filter.sql(deviceId)}
        LIMIT 1`,
     ).get(missionId, deviceId, missionStart, ...boundary.parameters) !== undefined
   })

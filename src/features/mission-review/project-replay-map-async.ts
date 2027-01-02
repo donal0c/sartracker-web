@@ -6,6 +6,8 @@ export type ReplayMapProjection = {
   readonly inspection?: Readonly<Record<string, Uint8Array>>
   readonly bounds: readonly [number, number, number, number] | null
   readonly limitations: readonly ReplayProjectionLimitation[]
+  /** Breadcrumbs off the map at the selected time, and those only taken off afterwards. */
+  readonly removed?: { readonly then: number; readonly later: number }
 }
 
 /** Feeds bounded batches to a disposable worker without blocking current-position rendering. */
@@ -46,6 +48,7 @@ export function createReplayMapProjector(isCurrent: () => boolean) {
       else if (finish && event.data.blob instanceof Blob
         && (event.data.inspection === undefined || (event.data.inspection !== null && typeof event.data.inspection === 'object'
           && Object.values(event.data.inspection).every((batch) => batch instanceof Uint8Array && batch.byteLength > 0)))
+        && (event.data.removed === undefined || (Number.isSafeInteger(event.data.removed?.then) && Number.isSafeInteger(event.data.removed.later)))
         && Array.isArray(event.data.limitations)
         && event.data.limitations.every((entry) => entry && typeof entry.evidenceId === 'string'
           && typeof entry.message === 'string' && ['object_not_projected', 'track_not_projected', 'conflicting_positions'].includes(entry.code)) && (event.data.bounds === null ||

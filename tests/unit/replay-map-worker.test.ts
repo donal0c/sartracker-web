@@ -95,3 +95,24 @@ it('keeps conflicting newest positions that arrive in separate batches [audit V6
   expect(features.filter((feature) => feature.properties?.category === 'current')).toHaveLength(2)
   expect(result.limitations).toMatchObject([{ code: 'conflicting_positions' }])
 })
+
+it('keeps removed breadcrumbs apart, counts them, and leaves the last known position alone', async () => {
+  const subject = await worker()
+  const fix = { source_type: 'traccar_fix' as const, track_id: 'x', lat: 52, lon: -9, effective_at: '2026-09-09T10:00:00Z' }
+  subject.send({ tracks: [
+    { ...fix, evidence_id: 'kept' },
+    { ...fix, evidence_id: 'later', lon: -8.9, effective_at: '2026-09-09T10:01:00Z', map_removal: 'later' },
+    { ...fix, evidence_id: 'gone', lon: -6, lat: 53, effective_at: '2026-09-09T09:59:00Z', map_removal: 'removed' },
+    { ...fix, evidence_id: 'newest', lon: -8.8, effective_at: '2026-09-09T10:02:00Z', map_removal: 'removed' },
+  ] })
+  subject.send({ finish: true })
+  const result = subject.replies.mock.lastCall![0]
+  const { features } = JSON.parse(await result.blob.text()) as GeoJSON.FeatureCollection
+  expect(features.map(feature => feature.properties!.category)).toEqual([
+    'breadcrumbs', 'breadcrumbs_removed_later', 'breadcrumbs_removed', 'breadcrumbs_removed', 'current',
+  ])
+  expect(features.at(-1)!.geometry).toMatchObject({ coordinates: [-8.8, 52] })
+  expect(result.removed).toEqual({ then: 2, later: 1 })
+  // The far-off removed breadcrumb does not zoom the map out. The last known position still counts.
+  expect(result.bounds).toEqual([-9, 52, -8.8, 52])
+})

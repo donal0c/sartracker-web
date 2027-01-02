@@ -9,6 +9,7 @@ export type MapOverlayFamily =
   | 'measurements'
   | 'helicopter'
   | 'coordinate-target'
+  | 'breadcrumb-removals'
 
 export type MapOverlaySyncRegistrationId =
   | 'tracking'
@@ -23,6 +24,7 @@ export type MapOverlaySyncRegistrationId =
   | 'measurements'
   | 'measurement-preview'
   | 'coordinate-target'
+  | 'breadcrumb-removals'
 
 export type MapOverlaySyncWarning = {
   readonly registrationId: MapOverlaySyncRegistrationId
@@ -48,6 +50,7 @@ const MAP_OVERLAY_FAMILY_LABELS: Readonly<Record<MapOverlayFamily, string>> = {
   measurements: 'Measurements',
   helicopter: 'Helicopter',
   'coordinate-target': 'Coordinate target',
+  'breadcrumb-removals': 'Breadcrumb removal preview',
 }
 
 /** Creates a fixed, sanitized warning for one map overlay synchronization registration. */

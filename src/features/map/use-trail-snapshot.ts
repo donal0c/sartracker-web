@@ -1,4 +1,6 @@
 import { useMemo } from 'react'
+import { createRemovedTrails, cutRemovedTrails } from '../breadcrumb-removals/removed-trails'
+import { useBreadcrumbRemovalStatus, useBreadcrumbRemovalStore } from '../breadcrumb-removals/breadcrumb-removal-runtime'
 import { createDayFilter, projectDayDots } from '../outings/search-day-filter'
 import { useCoverageFilterStore } from '../tracking/coverage-filter-store'
 import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-store'
@@ -34,19 +36,27 @@ export function useTrailSnapshot(): TrackingSnapshot {
   const participants = useParticipantStore(state => state.activeMissionId === id ? state.participants : null)
   const events = useParticipantStore(state => state.activeMissionId === id ? state.membershipEvents : null)
   const checkpoints = useParticipantStore(state => state.activeMissionId === id ? state.backfillCheckpoints : null)
-  const trailBoundariesPending = useTrailBoundaryStatus(id ?? null) !== 'ready'
+  // Without a current list, a line could run through removed breadcrumbs.
+  const removalsKnown = useBreadcrumbRemovalStatus(id ?? null) === 'ready'
+  const removals = useBreadcrumbRemovalStore(state => state.missionId === id ? state.record : null)
+  // Stored fixes are held to the same times as the live trail. Until those are known, no line is drawn.
+  const includesAt = useParticipantStore(state => isMissionModelEnabled() && state.activeMissionId === id ? state.scope.includesAt : undefined)
+  const removedTrails = useMemo(() => createRemovedTrails(removals, includesAt), [removals, includesAt])
+  const trailBoundariesPending = useTrailBoundaryStatus(id ?? null) !== 'ready' || !removalsKnown
   const pauses = mission?.trail_pauses
   const saved = mission?.suspect_fixes
   const live = useSuspectFixes(id ?? null)
-  const trailBoundaries = useMemo(() => createTrailBoundaries(
+  const missionBoundaries = useMemo(() => createTrailBoundaries(
     pauses ?? [], outings ?? [], participants ?? [], events ?? [], checkpoints ?? [],
     [...(saved ?? []), ...(live ?? [])],
   ), [pauses, outings, participants, events, checkpoints, saved, live])
+  const trailBoundaries = useMemo(() => cutRemovedTrails(missionBoundaries, removedTrails),
+    [missionBoundaries, removedTrails])
   const omissions = useCoverageFilterStore(state => state.missionId === id ? state.dayOmissions : null)
   const trailDayFilter = useMemo(() => outings && omissions ? createDayFilter(outings, omissions) : null,
     [outings, omissions])
-  return useMemo(() => ({ ...snapshot, trailBoundaries, trailBoundariesPending, trailDayFilter }),
-    [snapshot, trailBoundaries, trailBoundariesPending, trailDayFilter])
+  return useMemo(() => ({ ...snapshot, trailBoundaries, trailBoundariesPending, trailDayFilter, removedTrails }),
+    [snapshot, trailBoundaries, trailBoundariesPending, trailDayFilter, removedTrails])
 }
 
 /** Both renderers use the same dot projection, independent of evidence inspection. */

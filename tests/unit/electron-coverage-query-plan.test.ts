@@ -29,6 +29,7 @@ describe('Electron coverage query plans', () => {
   beforeEach(() => {
     database = new DatabaseConstructor(':memory:')
     database.exec(`
+      CREATE TABLE mission_events (mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
       CREATE TABLE positions (
         id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, device_id TEXT NOT NULL,
         source_position_id TEXT, timestamp TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,

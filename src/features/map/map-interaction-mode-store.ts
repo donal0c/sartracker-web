@@ -6,7 +6,8 @@ import type { MeasurementMode } from '../measurements/measurement-types'
  * The effective interaction mode for the live map surface.
  *
  * Priority (highest first): drawing_sketching > drawing_dialog >
- * marker_dialog > drawing_tool_armed > measurement_armed > idle.
+ * marker_dialog > drawing_tool_armed > measurement_armed >
+ * breadcrumb_pick > idle.
  *
  * Each map interaction hook reads this single value instead of
  * cross-reading multiple feature stores.
@@ -18,6 +19,7 @@ export type MapInteractionMode =
   | 'drawing_sketching'
   | 'drawing_dialog'
   | 'measurement_armed'
+  | 'breadcrumb_pick'
 
 export type MapInteractionModeInputs = {
   readonly drawingActiveTool: DrawingTool
@@ -25,6 +27,7 @@ export type MapInteractionModeInputs = {
   readonly drawingSketch: DrawingSketchState
   readonly measurementMode: MeasurementMode
   readonly markerDialog: MarkerDialogState | null
+  readonly breadcrumbPicking?: boolean
 }
 
 /**
@@ -55,5 +58,5 @@ export function computeMapInteractionMode(
     return 'measurement_armed'
   }
 
-  return 'idle'
+  return inputs.breadcrumbPicking ? 'breadcrumb_pick' : 'idle'
 }

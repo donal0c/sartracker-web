@@ -167,6 +167,8 @@ const { createResponsiveMissionWriter } = require('./responsive-mission-writer.c
 const { readCustodyV2, readRecordedAttachmentCustody } = require('./archive-attachments.cjs')
 const { PHOTO_RECORDS_CONFLICT } = require('./archive-correction-unlock-event.cjs')
 const { runOutingFixSummaryInWorker } = require('./outing-fix-summary-runner.cjs')
+const { REMOVED_PART } = require('./breadcrumb-removals.cjs')
+const { createBreadcrumbRemovalStore } = require('./breadcrumb-removal-store.cjs')
 const { runCoverageQueryInWorker } = require('./coverage-query-runner.cjs')
 const {
   assertCoverageClaimMatchesDatabase,
@@ -1354,6 +1356,24 @@ function createElectronMissionStore(options) {
       failAfterWrite: coverageLedgerFaultInjection.afterWrite === true,
     }),
   })
+  const breadcrumbRemovalStore = createBreadcrumbRemovalStore({
+    db,
+    databasePath,
+    write: runCoverageMutation,
+    workerPath: options.breadcrumbRemovalWorkerPath,
+    assertWritable: (missionId) => {
+      ensureWritableMission(db, missionId)
+      const mission = getMission(db, missionId)
+      if (mission.status === 'paused' && isOnRecoveryHold(db, mission)) {
+        throw new Error('This mission is waiting to be resumed after a restart. Resume it before changing breadcrumbs.')
+      }
+    },
+    insertEvent: (missionId, eventType, timestamp, details) =>
+      insertEvent(db, missionId, eventType, timestamp, details),
+    readTimestamp: (missionId) => localMissionObservationTimestamp(db, missionId),
+    recordCoverageChange: (missionId, timestamp) => bumpCoverageChangeSequence(db, missionId, timestamp),
+    trackRead: trackLiveMissionReviewRead,
+  })
   const participantStore = createParticipantStore({
     db,
     faultInjection: options.participantFaultInjection ?? {},
@@ -2149,6 +2169,8 @@ function createElectronMissionStore(options) {
     gpxMoves,
     prepareClose: async () => {
       coverageShutdownRequested = true
+      // Its running reads are joined with the other live Review reads below.
+      breadcrumbRemovalStore.close()
       const backupsSettled = backupCoordinator.prepareClose()
       const breadcrumbSessionsSettled = breadcrumbSessions.shutdown()
       for (const controller of activeBreadcrumbQueryControllers) controller.abort()
@@ -2351,6 +2373,7 @@ function createElectronMissionStore(options) {
       }
       coverageTileControllersByRequestId.clear()
       void coverageTileRunner.close().catch(() => undefined)
+      breadcrumbRemovalStore.close()
       db.close()
     },
     info: async () => ({
@@ -2467,6 +2490,11 @@ function createElectronMissionStore(options) {
       participantStore.listParticipantBackfillCheckpoints(missionId),
     listParticipantHistoryExclusions: async (missionId) =>
       participantStore.listParticipantHistoryExclusions(missionId),
+    readBreadcrumbRemovals: breadcrumbRemovalStore.readBreadcrumbRemovals,
+    previewBreadcrumbRemoval: breadcrumbRemovalStore.previewBreadcrumbRemoval,
+    cancelBreadcrumbRemovalPreview: breadcrumbRemovalStore.cancelBreadcrumbRemovalPreview,
+    confirmBreadcrumbRemoval: breadcrumbRemovalStore.confirmBreadcrumbRemoval,
+    restoreBreadcrumbRemoval: breadcrumbRemovalStore.restoreBreadcrumbRemoval,
     readOutingFixSummary: async (input, requestId) => {
       const normalizedRequestId = normalizeOutingFixSummaryRequestId(requestId, false)
       if (
@@ -10055,6 +10083,7 @@ const MAX_AUDIT_EVENT_LIMIT = 5000
  * Returns operator-meaningful mission events for the review audit log, ordered most
  * recent first and capped, so a long mission never transfers an unbounded event set
  * across IPC. Telemetry heartbeats are excluded unless `includeTelemetry` is set.
+ * The ID lists behind a breadcrumb removal are never listed; its summary event is.
  */
 function listAuditEvents(db, missionId, options) {
   const includeTelemetry = options?.includeTelemetry === true
@@ -10064,7 +10093,8 @@ function listAuditEvents(db, missionId, options) {
   if (includeTelemetry) {
     return all(
       db,
-      'SELECT * FROM mission_events WHERE mission_id = ? ORDER BY timestamp DESC, rowid DESC LIMIT ?',
+      `SELECT * FROM mission_events WHERE mission_id = ? AND event_type <> '${REMOVED_PART}'
+       ORDER BY timestamp DESC, rowid DESC LIMIT ?`,
       missionId,
       limit,
     )
@@ -10074,7 +10104,7 @@ function listAuditEvents(db, missionId, options) {
   return all(
     db,
     `SELECT * FROM mission_events
-     WHERE mission_id = ? AND event_type NOT IN (${placeholders})
+     WHERE mission_id = ? AND event_type NOT IN (${placeholders}, '${REMOVED_PART}')
      ORDER BY timestamp DESC, rowid DESC
      LIMIT ?`,
     missionId,

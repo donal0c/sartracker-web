@@ -19,6 +19,13 @@ describe('map interaction mode store', () => {
       expect(computeMapInteractionMode(idle)).toBe('idle')
     })
 
+    it('picks breadcrumbs only while no other map tool is in use', () => {
+      const picking = { ...idle, breadcrumbPicking: true }
+      expect(computeMapInteractionMode(picking)).toBe('breadcrumb_pick')
+      expect(computeMapInteractionMode({ ...picking, measurementMode: 'armed' })).toBe('measurement_armed')
+      expect(computeMapInteractionMode({ ...picking, drawingSketch: { tool: 'line', points: [] } })).toBe('drawing_sketching')
+    })
+
     it('returns measurement_armed when measurement is armed and nothing else active', () => {
       expect(
         computeMapInteractionMode({ ...idle, measurementMode: 'armed' }),

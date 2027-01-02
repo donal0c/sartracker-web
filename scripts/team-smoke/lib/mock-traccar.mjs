@@ -35,11 +35,11 @@ export const ROAD_DEVICE = Object.freeze({ id: 5, name: 'Road Echo', mode: 'walk
  * newer while the others stay live; `releaseDevice` uploads the held stretch
  * with its original fix times, as a phone does when signal returns [DON-316].
  *
- * @param {{port?: number, now?: () => number, roadVehicle?: boolean, withoutPositions?: number[]}} [options]
+ * @param {{port?: number, now?: () => number, roadVehicle?: boolean, withoutPositions?: number[], extraDevices?: {id: number, name: string, mode: string, lat: number, lon: number}[]}} [options]
  * @returns {Promise<{url: string, startMs: number, fixFor: (sourcePositionId: number) => {deviceId: number, latitude: number, longitude: number, fixTime: string} | null, latestIndex: () => number, latestIndexFor: (deviceId: number) => number, holdDevice: (deviceId: number) => void, releaseDevice: (deviceId: number) => void, setOffline: (offline: boolean) => void, close: () => Promise<void>}>}
  */
-export async function startMockTraccar({ port = 0, now = Date.now, roadVehicle = false, withoutPositions = [] } = {}) {
-  const devices = roadVehicle ? [...MOCK_DEVICES, ROAD_DEVICE] : MOCK_DEVICES
+export async function startMockTraccar({ port = 0, now = Date.now, roadVehicle = false, withoutPositions = [], extraDevices = [] } = {}) {
+  const devices = [...MOCK_DEVICES, ...(roadVehicle ? [ROAD_DEVICE] : []), ...extraDevices]
   const reporting = devices.filter((device) => !withoutPositions.includes(device.id))
   const startMs = now()
   let offline = false

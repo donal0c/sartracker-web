@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { BreadcrumbSelectionInput, BreadcrumbSelectionMode } from '../../../shared/breadcrumb-selection.mjs'
 import type { DotHistoryDelta, DotHistoryRequest } from '../../features/tracking/exact-dot-history'
 import type { LayerCatalogMetadataEntry } from '../../features/layers/layer-catalog-types'
 import type { LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
@@ -32,6 +33,71 @@ export type Mission = {
   readonly archive_recovery_code?: 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
   /** Explicit browser-validation correction epoch when no desktop review signal exists. */
   readonly correction_authorized?: boolean
+}
+
+/** One deliberate removal from the map. The stored positions never change. */
+export type BreadcrumbRemoval = {
+  readonly id: string
+  /** False when the saved record is damaged. Its breadcrumbs stay on the map. */
+  readonly readable: boolean
+  readonly removedAt: string
+  readonly restoredAt: string | null
+  readonly reason: string
+  readonly positionCount: number
+  readonly mode: BreadcrumbSelectionMode | null
+  readonly areaNames: readonly string[]
+  readonly from: string | null
+  readonly to: string | null
+}
+
+export type BreadcrumbRemovalState = {
+  readonly missionId: string
+  readonly revision: number
+  readonly removals: readonly BreadcrumbRemoval[]
+  readonly hiddenCount: number
+  readonly unreadableCount: number
+  readonly devices: readonly {
+    readonly deviceId: string
+    /** When and where each removed breadcrumb was, in time order. */
+    readonly times: Float64Array
+    readonly xy: Float64Array
+    /** The rest of this person's line. Null where the live map always holds every fix, as in the browser harness. */
+    readonly trail: BreadcrumbDrawnTrail | null
+  }[]
+}
+
+/** A bounded line chosen from every stored fix still on the map, in time order. */
+export type BreadcrumbDrawnTrail = {
+  /** Names every stored fix considered, whether or not it is on the map, in order (shared/fix-identity). */
+  readonly known: Float64Array
+  /** Names each drawn fix's source identity, or 0. */
+  readonly sources: Float64Array
+  readonly times: Float64Array
+  readonly xy: Float64Array
+  /** NaN where the tracker reported none. */
+  readonly accuracy: Float64Array
+  /** Whether fixes left out before this one include a suspected GPS jump: 1 ending here, 2 within. */
+  readonly jumps: Uint8Array
+}
+
+export type BreadcrumbRemovalPreview = {
+  readonly missionId: string
+  readonly token: string
+  readonly revision: number
+  readonly positionCount: number
+  readonly alreadyRemovedCount: number
+  readonly devices: readonly {
+    readonly deviceId: string
+    readonly count: number
+    readonly from: string
+    readonly to: string
+    readonly includesNewest: boolean
+  }[]
+  readonly from: string | null
+  readonly to: string | null
+  /** Search passes that cite one of these positions. */
+  readonly searchPassCount: number
+  readonly xy: Float64Array
 }
 
 export type Outing = {
@@ -677,6 +743,8 @@ export type MissionReplayTrackRecord = {
   readonly accuracy: number | null
   readonly time_authority: 'fixTime' | 'gpx_source_time'
   readonly completeness: 'complete' | 'legacy_baseline'
+  /** Removed from the map by the selected time, or only later. The fix itself is unchanged. */
+  readonly map_removal?: 'removed' | 'later'
 }
 
 export type MissionReplayMapObjectType = 'marker' | 'drawing' | 'search_area'
@@ -1310,6 +1378,21 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     requestId?: string,
   ) => Promise<ExactBreadcrumbDotPage>
   readonly cancelExactBreadcrumbDotQuery?: (requestId: string) => Promise<boolean>
+  /** Lists breadcrumb removals, and where the removed breadcrumbs are. */
+  readonly readBreadcrumbRemovals?: (missionId: string) => Promise<BreadcrumbRemovalState>
+  /** Finds what a removal would hide. Changes nothing. */
+  readonly previewBreadcrumbRemoval?: (input: BreadcrumbSelectionInput) => Promise<BreadcrumbRemovalPreview>
+  /** Forgets a finished preview by its token, or stops the one still being worked out for a mission. */
+  readonly cancelBreadcrumbRemovalPreview?: (preview: string | { readonly missionId: string }) => Promise<boolean>
+  readonly confirmBreadcrumbRemoval?: (input: {
+    readonly missionId: string
+    readonly token: string
+    readonly reason: string
+  }) => Promise<{ readonly removalId: string; readonly positionCount: number }>
+  readonly restoreBreadcrumbRemoval?: (input: {
+    readonly missionId: string
+    readonly removalId: string
+  }) => Promise<{ readonly removalId: string }>
   readonly readCoverageManifest?: (
     missionId: string,
     requestId?: string,

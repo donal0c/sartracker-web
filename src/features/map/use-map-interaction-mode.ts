@@ -1,3 +1,4 @@
+import { useBreadcrumbRemovalStore } from '../breadcrumb-removals/breadcrumb-removal-runtime'
 import { useDrawingStore } from '../drawings/drawing-store'
 import { useMarkerStore } from '../markers/marker-store'
 import { useMeasurementStore } from '../measurements/measurement-store'
@@ -17,11 +18,14 @@ export function useMapInteractionMode(): MapInteractionMode {
   const measurementMode = useMeasurementStore((state) => state.mode)
   const markerDialog = useMarkerStore((state) => state.dialog)
 
+  const breadcrumbPicking = useBreadcrumbRemovalStore((state) => state.picking)
+
   return computeMapInteractionMode({
     drawingActiveTool,
     drawingDialog,
     drawingSketch,
     measurementMode,
     markerDialog,
+    breadcrumbPicking,
   })
 }

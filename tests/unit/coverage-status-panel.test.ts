@@ -33,6 +33,13 @@ describe('coverage status panel [DON-275]', () => {
     expect(host.textContent).not.toMatch(/shown|showing loaded/u)
     expect(host.querySelector('[data-testid="coverage-complete"]')).toBeNull()
   })
+  it('never calls the map complete while breadcrumbs are removed from it', () => {
+    render(state('complete'))
+    expect(host.textContent).toContain('All mission history shown')
+    render(state('complete'), { removedBreadcrumbCount: 2 })
+    expect(host.textContent).not.toContain('All mission history shown')
+    expect(host.textContent).toContain('2 breadcrumbs removed from the map.')
+  })
   it('keeps a failure, its reason and Retry on screen while the retry is still running [DON-389]', () => {
     render({ ...state('loading', { lastErrorClass: 'timeout', updating: true }), failedSinceComplete: true })
     expect(host.querySelector('[data-testid="coverage-error"]')?.textContent).toContain('Reason:')
@@ -410,6 +417,7 @@ function render(
     readonly omittedDeviceCount?: number
     readonly omittedOutingCount?: number
     readonly unassignedOmitted?: boolean
+    readonly removedBreadcrumbCount?: number
     readonly onRetry?: () => void
     readonly trackingLive?: boolean
     readonly onFetchParticipantHistory?: () => Promise<ParticipantHistoryRetryOutcome>
@@ -423,6 +431,7 @@ function render(
       omittedOutingCount: props.omittedOutingCount ?? 0,
       unassignedOmitted: props.unassignedOmitted ?? false,
       onRetry: props.onRetry ?? (() => undefined),
+      ...(props.removedBreadcrumbCount === undefined ? {} : { removedBreadcrumbCount: props.removedBreadcrumbCount }),
       onInspectExactFixes: () => undefined,
       ...(props.trackingLive === undefined ? {} : { trackingLive: props.trackingLive }),
       ...(props.onFetchParticipantHistory === undefined ? {} : { onFetchParticipantHistory: props.onFetchParticipantHistory }),

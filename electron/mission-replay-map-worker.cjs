@@ -3,6 +3,7 @@ const { parentPort, threadId, workerData } = require('node:worker_threads')
 const { assertReplayResultBounded } = require('./mission-replay-message-policy.cjs')
 const { openMissionReplayDatabase } = require('./mission-replay-database.cjs')
 const { enableGpxDisplay } = require('./gpx-replay-display.cjs')
+const { enableBreadcrumbRemovalDisplay } = require('./breadcrumb-removals.cjs')
 const { readReplayPagingDiagnostic } = require('./mission-replay-paging-diagnostic.cjs')
 const {
   hasMissionReplayEvidenceChanged,
@@ -45,6 +46,7 @@ function readMapRequest(kind, query) {
   if (!database) {
     database = openMissionReplayDatabase(workerData.databasePath)
     enableGpxDisplay(database, workerData.gpxChecks)
+    enableBreadcrumbRemovalDisplay(database)
   }
   if (kind === 'finish') {
     releaseSnapshot()

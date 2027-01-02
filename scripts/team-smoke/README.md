@@ -36,6 +36,11 @@ node scripts/team-smoke/run.mjs \
   SQLite. Without a configured provider only Mission History loads. It checks
   the accuracy warning and compares the walk to the live line alone so Earlier
   tracks cannot hide a shortcut (SAR-FIELD-007).
+- `breadcrumb-removals` opens the same synthetic 25,000-fix mission with one search
+  area, previews and removes every breadcrumb outside it, kills the app, checks
+  they stay off the map, then puts them back and checks that the live line follows
+  the recorded bends again. It compares a fingerprint of every
+  stored position before and after.
 - `don-338-whole-trail` (one device, 25,000 fixes) and `don-338-many-devices`
   (34 devices, one with 14,400 fixes) seed a synthetic field-shape mission
   through the production store (`build/seed-mission-store-lib.js` presets

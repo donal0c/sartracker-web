@@ -16,6 +16,10 @@ const LIVE_ONLY_INDEX_SQL = Object.freeze({
     'CREATE INDEX idx_gpx_revisions_audit_event ON gpx_import_revisions(audit_event_id)',
   idx_mission_object_versions_audit_event:
     'CREATE INDEX idx_mission_object_versions_audit_event ON mission_object_versions(audit_event_id)',
+  // Every map read asks whether breadcrumbs were removed. Without this it
+  // would read the whole audit history each time.
+  idx_mission_events_breadcrumb_removals:
+    "CREATE INDEX idx_mission_events_breadcrumb_removals ON mission_events(mission_id, event_type) WHERE event_type >= 'breadcrumbs_' AND event_type < 'breadcrumbs`'",
 })
 
 const AUDIT_EVENT_INDEX_TABLES = Object.freeze({

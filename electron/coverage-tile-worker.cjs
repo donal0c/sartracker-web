@@ -171,7 +171,7 @@ async function syncCatalog(message) {
   // inside the chunk transaction, as do all unassigned outing lookups.
   const readCuts = key => {
     boundaries ??= readTrailBoundaries(database, message.missionId)
-    return boundaries(key.device_id, key.period_kind)
+    return { times: boundaries(key.device_id, key.period_kind), removedAt: boundaries.removedAt(key.device_id) }
   }
   for (const descriptor of message.chunks) {
     const chunkKey = createChunkKey(descriptor.key)
@@ -385,7 +385,7 @@ function materializeChunk(key, contentRev, rows, boundaries) {
       yield row
     }
   }
-  const segments = createTrailPath(countedRows(), boundaries)
+  const segments = createTrailPath(countedRows(), boundaries.times, undefined, boundaries.removedAt)
   const features = segments.map(({ coordinates, gap }, index) => ({
     type: 'Feature',
     id: `${chunkKey}:${contentRev}:${index}`,

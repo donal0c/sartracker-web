@@ -1,3 +1,4 @@
+import { useBreadcrumbRemovalStore } from '../features/breadcrumb-removals/breadcrumb-removal-runtime'
 import { useTrackingStyleStore } from '../features/tracking/tracking-style-store'
 import { useTrailDisplayProblem } from '../features/workspace/trail-display-problem'
 import { useCoverageStore } from '../features/tracking/coverage-store'
@@ -21,18 +22,25 @@ export function CoverageAttentionIndicator(props: { readonly onOpenTracking: () 
   const summary = summarizeCoverageStatus(selectCoverageStateForMission(coverageState, missionId))
   const dotsOnly = useTrackingStyleStore((state) => state.breadcrumbTrailMode === 'dots')
   const trailNotice = useTrailDisplayProblem(missionId)
-  if (!summary.needsAttention && !trailNotice) return null
+  const removals = useBreadcrumbRemovalStore()
+  const removalProblem = removals.problem !== null || (removals.missionId === missionId &&
+    (removals.readError !== null || (removals.record?.unreadableCount ?? 0) > 0))
+  const removedCount = removals.missionId === missionId ? removals.record?.hiddenCount ?? 0 : 0
+  const attention = summary.needsAttention || trailNotice !== null || removalProblem
+  if (!attention && removedCount === 0) return null
 
   return (
     <button
       aria-live="polite"
-      className="sar-status-chip-warning max-w-[32rem] border-l-4 px-3 py-2 text-left text-xs font-bold leading-snug"
+      className={`${attention ? 'sar-status-chip-warning' : 'sar-status-chip-neutral'} max-w-[32rem] border-l-4 px-3 py-2 text-left text-xs font-bold leading-snug`}
       data-testid="coverage-attention-indicator"
       onClick={props.onOpenTracking}
       type="button"
     >
       {trailNotice && `${trailNotice.word.toUpperCase()}. `}
       {summary.needsAttention && describeAttention(summary, dotsOnly)}
+      {removalProblem && ' REMOVED BREADCRUMBS need attention.'}
+      {removedCount > 0 && ` ${removedCount.toLocaleString('en-IE')} ${removedCount === 1 ? 'breadcrumb' : 'breadcrumbs'} removed from the map.`}
       {' '}Open Tracking for details.
     </button>
   )

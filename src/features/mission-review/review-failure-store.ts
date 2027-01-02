@@ -4,7 +4,7 @@ import { create } from 'zustand'
 export type ReviewFailure = {
   /** Identifies the exact entry or file, so only that one can replace or clear it. */
   readonly key: string
-  readonly kind: 'assignment' | 'pass' | 'file' | 'mission-panel'
+  readonly kind: 'assignment' | 'pass' | 'file' | 'mission-panel' | 'breadcrumbs'
   readonly missionName: string
   /** What the coordinator entered or pressed, one line each. */
   readonly details: readonly string[]
@@ -22,6 +22,7 @@ const TITLES: Readonly<Record<ReviewFailure['kind'], string>> = {
   pass: 'Search pass not recorded',
   file: 'File not opened',
   'mission-panel': 'Mission panel not updated',
+  breadcrumbs: 'Breadcrumbs not changed',
 }
 
 /** One key, because there is one Mission panel. Any successful re-read of it clears the report. */
@@ -40,6 +41,7 @@ export function fileFailureAdvice(reason: string): string {
 /** What the operator should do next about one failure. */
 export function reviewFailureAdvice(failure: ReviewFailure): string {
   if (failure.kind === 'file') return fileFailureAdvice(failure.reason)
+  if (failure.kind === 'breadcrumbs') return 'The map still shows them as before. Open that mission in Review and try again.'
   return failure.kind === 'mission-panel'
     ? 'The Mission panel may show an old status for this mission. Press Refresh in Review to read it again.'
     : 'Keep a note of these details. Check Search Passes for that mission before entering them again. If the record is there, dismiss this notice before recording another search with the same details.'

@@ -13,10 +13,12 @@ export type DotHistoryDelta = {
   readonly reused: number
   readonly beforeCount: number
   readonly count: number
+  /** Changes whenever breadcrumbs are removed or put back. Absent before the first removal. */
+  readonly removalRevision?: number
 }
 
 type PinnedPage = { readonly pageKey: string; readonly through: string; readonly outside: number }
-export type DotHistoryRequest = { readonly before?: string | null; readonly count?: number } & Partial<PinnedPage>
+export type DotHistoryRequest = { readonly before?: string | null; readonly count?: number; readonly removalRevision?: number } & Partial<PinnedPage>
 
 export type DotHistory = {
   /** Shared only while the same mission and device selection are active. */
@@ -25,6 +27,7 @@ export type DotHistory = {
   readonly blocks: readonly DotBlock[]
   readonly beforeCount: number
   readonly before: string | null
+  readonly removalRevision?: number
 }
 
 /**
@@ -98,5 +101,6 @@ export function assembleDotHistory(
     }
   }
   if (count !== expected || beforeCount !== delta.beforeCount) throw new Error('Missing exact dots.')
-  return { before, beforeCount, blocks, resume: delta.resume, continuity: previous?.continuity ?? {} }
+  return { before, beforeCount, blocks, resume: delta.resume, continuity: previous?.continuity ?? {},
+    ...(delta.removalRevision ? { removalRevision: delta.removalRevision } : {}) }
 }

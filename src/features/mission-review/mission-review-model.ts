@@ -430,6 +430,16 @@ function describeMissionEvent(
       return `${callSign === null ? 'Helicopter saved.' : `Helicopter saved as ${callSign}.`}`
         + describeHelicopterLastUpdate(lastUpdate)
     }
+    case 'breadcrumbs_removed': {
+      const count = readCount(details, 'position_count')
+      const reason = readString(details, 'reason')
+      return `${count === null ? 'Breadcrumbs' : `${count.toLocaleString('en-IE')} ${count === 1 ? 'breadcrumb' : 'breadcrumbs'}`} removed from the map. The positions are kept.`
+        + `${reason === null ? '' : ` Reason: ${reason}`}`
+    }
+    case 'breadcrumbs_restored': {
+      const count = readCount(details, 'position_count')
+      return `${count === null ? 'Breadcrumbs' : `${count.toLocaleString('en-IE')} ${count === 1 ? 'breadcrumb' : 'breadcrumbs'}`} put back on the map.`
+    }
     case 'gpx_import_created':
     case 'gpx_import_updated':
       return [
@@ -599,6 +609,8 @@ const EVENT_TITLES: Record<
   mission_unlock_requested: { title: 'Unlock Requested', description: 'Unlock requested.' },
   mission_unlock_denied: { title: 'Unlock Denied', description: 'Unlock denied.' },
   mission_unlocked: { title: 'Mission Unlocked', description: 'Mission unlocked for correction.' },
+  breadcrumbs_removed: { title: 'Breadcrumbs Removed From Map', description: null },
+  breadcrumbs_restored: { title: 'Breadcrumbs Put Back On Map', description: null },
   gpx_import_created: { title: 'GPX Import Created', description: null },
   gpx_import_updated: { title: 'GPX Import Updated', description: null },
   gpx_import_restored: { title: 'GPX Import Restored', description: null },

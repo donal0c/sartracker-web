@@ -5,7 +5,7 @@ import { createDrawingFeatureCollection } from '../drawings/drawing-geojson'
 import { createMarkerFeatureCollection } from '../markers/marker-geojson'
 import { formatOperatorLocalTimestamp } from '../tracking/operator-time'
 
-type Track = Pick<MissionReplayTrackRecord, 'evidence_id' | 'source_type' | 'track_id' | 'lat' | 'lon' | 'effective_at'>
+type Track = Pick<MissionReplayTrackRecord, 'evidence_id' | 'source_type' | 'track_id' | 'lat' | 'lon' | 'effective_at' | 'map_removal'>
 type ReplayObject = Pick<MissionReplayReadResult['objects'][number], 'object_type' | 'object_id' | 'operation' | 'state'>
 
 export type ReplayProjectionLimitation = {
@@ -50,10 +50,17 @@ export function projectReplayTracks(tracks: readonly Track[], latest: ReplayLate
       continue
     }
     features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [track.lon, track.lat] },
-      properties: { category: track.source_type === 'gpx_point' ? 'gpx' : 'breadcrumbs', label: track.track_id, time: track.effective_at } })
+      properties: { category: trackCategory(track), label: track.track_id, time: track.effective_at } })
     if (track.source_type === 'traccar_fix') keepNewestPositions(latest, track)
   }
   return { type: 'FeatureCollection', features, limitations }
+}
+
+/** Breadcrumbs taken off the map stay in the evidence, in their own switchable layers. */
+function trackCategory(track: Track): string {
+  if (track.source_type === 'gpx_point') return 'gpx'
+  return track.map_removal === 'removed' ? 'breadcrumbs_removed'
+    : track.map_removal === 'later' ? 'breadcrumbs_removed_later' : 'breadcrumbs'
 }
 
 /**
