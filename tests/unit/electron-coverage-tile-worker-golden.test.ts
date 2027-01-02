@@ -380,10 +380,10 @@ describe('whole-history line is unchanged by the memory rewrite [DON-338 COV-1 g
     try {
       writer.exec(`
         INSERT INTO mission_events VALUES
-          ('${MISSION_ID}', 'mission_paused', '${iso(25 * MINUTE)}', 'malformed'),
-          ('${MISSION_ID}', 'mission_resumed', '${iso(35 * MINUTE)}', '{}'),
-          ('${MISSION_ID}', 'mission_paused', '${iso(65 * MINUTE)}', '{"reason":"recovery_hold"}'),
-          ('${MISSION_ID}', 'mission_resumed', '${iso(70 * MINUTE)}', '{"reason":"recovery_resume"}');
+          ('pause-1', '${MISSION_ID}', 'mission_paused', '${iso(25 * MINUTE)}', 'malformed'),
+          ('resume-1', '${MISSION_ID}', 'mission_resumed', '${iso(35 * MINUTE)}', '{}'),
+          ('pause-2', '${MISSION_ID}', 'mission_paused', '${iso(65 * MINUTE)}', '{"reason":"recovery_hold"}'),
+          ('resume-2', '${MISSION_ID}', 'mission_resumed', '${iso(70 * MINUTE)}', '{"reason":"recovery_resume"}');
         INSERT INTO mission_participants VALUES
           ('${MISSION_ID}', 'a', NULL, '${iso(0)}', '${iso(45 * MINUTE)}'),
           ('${MISSION_ID}', 'a', NULL, '${iso(55 * MINUTE)}', NULL);`)
