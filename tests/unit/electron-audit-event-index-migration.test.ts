@@ -55,8 +55,8 @@ describe('audit event index migration [audit P5]', () => {
 
     const upgraded = createElectronMissionStore({ userDataPath })
     try {
-      expect(CURRENT_SCHEMA_VERSION).toBe(17)
-      expect((await upgraded.info()).schema_version).toBe(17)
+      expect(CURRENT_SCHEMA_VERSION).toBe(18)
+      expect((await upgraded.info()).schema_version).toBe(18)
     } finally {
       upgraded.close()
     }
@@ -66,7 +66,7 @@ describe('audit event index migration [audit P5]', () => {
     const inspection = new Database(databasePath, { readonly: true })
     try {
       expect(inspection.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").pluck().get())
-        .toBe('17')
+        .toBe('18')
       expect(readEvidence(inspection)).toEqual(before)
       expect(inspection.pragma('integrity_check', { simple: true })).toBe('ok')
     } finally {
@@ -74,6 +74,48 @@ describe('audit event index migration [audit P5]', () => {
     }
   })
 })
+
+describe('breadcrumb removal index migration', () => {
+  it('gives the index its own store version, so a build that cannot archive it refuses the store at once', async () => {
+    const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-removal-index-'))
+    temporaryDirectories.push(userDataPath)
+    const store = createElectronMissionStore({ userDataPath })
+    await store.createMission({ name: 'Schema 17 store' })
+    const databasePath = (await store.info()).database_path
+    store.close()
+    const earlier = new Database(databasePath)
+    let before: unknown
+    try {
+      earlier.exec('DROP INDEX idx_mission_events_breadcrumb_removals')
+      earlier.prepare("UPDATE metadata SET value = '17' WHERE key = 'schema_version'").run()
+      before = readLayoutAndRows(earlier)
+    } finally {
+      earlier.close()
+    }
+
+    createElectronMissionStore({ userDataPath }).close()
+    const upgraded = new Database(databasePath)
+    try {
+      expect(upgraded.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").pluck().get()).toBe('18')
+      expect(upgraded.prepare("SELECT tbl_name FROM sqlite_master WHERE name = 'idx_mission_events_breadcrumb_removals'").pluck().get())
+        .toBe('mission_events')
+      // Nothing else in the store may move with the version.
+      upgraded.exec('DROP INDEX idx_mission_events_breadcrumb_removals')
+      expect(readLayoutAndRows(upgraded)).toEqual(before)
+      expect(upgraded.pragma('integrity_check', { simple: true })).toBe('ok')
+    } finally {
+      upgraded.close()
+    }
+  })
+})
+
+/** Every stored definition, and every row apart from the store version and startup's own bookkeeping times. */
+function readLayoutAndRows(database: typeof Database) {
+  const layout = database.prepare('SELECT type, name, sql FROM sqlite_master ORDER BY type, name').all() as
+    { readonly type: string; readonly name: string }[]
+  return { layout, rows: layout.filter(({ type, name }) => type === 'table' && name !== 'metadata' && !name.startsWith('sqlite_'))
+    .map(({ name }) => [name, database.prepare(`SELECT * FROM "${name}"`).all()]) }
+}
 
 /** Lists the audit-event indexes present in a closed store. */
 function readAuditIndexes(databasePath: string): unknown {

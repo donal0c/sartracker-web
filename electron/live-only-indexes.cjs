@@ -4,7 +4,9 @@
  * Lookup indexes that exist only in the live store. They hold no evidence and
  * are not part of archive format 13, so archive creation omits them, but only
  * when a stored definition matches exactly. The live store runs these same
- * definitions, which keeps the two from drifting apart.
+ * definitions, which keeps the two from drifting apart. An older build cannot
+ * archive a store holding an index it does not know, so adding one here needs a
+ * new store schema version.
  */
 const LIVE_ONLY_INDEX_SQL = Object.freeze({
   // Keeps recovery and tile rebuilds proportional to suspect rows [DON-400].

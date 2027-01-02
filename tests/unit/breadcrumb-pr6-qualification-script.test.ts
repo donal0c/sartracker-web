@@ -1238,7 +1238,7 @@ describe('Breadcrumb PR6 scale-qualification coordinator [DON-252 / BCP-15]', ()
       database.exec(`
         CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         INSERT INTO metadata(key, value) VALUES
-          ('schema_version', '17'),
+          ('schema_version', '18'),
           ('legacy_archive_registry_backfill_cursor', '0'),
           ('legacy_archive_registry_backfill_target', '0');
         CREATE TABLE legacy_mission_object_backfill_state (
@@ -1274,7 +1274,7 @@ describe('Breadcrumb PR6 scale-qualification coordinator [DON-252 / BCP-15]', ()
     }
 
     await expect(waitForMaintenanceSettlement(databasePath)).resolves.toMatchObject({
-      schemaVersion: 17,
+      schemaVersion: 18,
       settled: true,
       progress: {
         archiveCursor: '0',

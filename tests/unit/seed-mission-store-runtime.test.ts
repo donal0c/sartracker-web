@@ -52,6 +52,8 @@ const smallFixtureSha256BySchema = new Map([
   [16, 'c5171c47e69613bd9f68b88f7d41d705dff403c75d2b22b12a63dbcf84466ddc'],
   // Schema 17 adds nullable day links only, with no inferred assignments [DON-100].
   [17, '2395e9177d41df89c92d3d73ffec62b4e635b6da18391f7ff955d0ef272f05cd'],
+  // Schema 18 adds only the breadcrumb removal lookup index. Rows are identical apart from the version itself.
+  [18, '63cd40e1033c19d4b089611215961dc4ea479c21fb9173b6512b645ebacd72de'],
 ])
 
 afterEach(async () => {
@@ -169,6 +171,8 @@ describe('generateMissionStoreFixture [DON-242]', () => {
       // Additive request metadata changes the deterministic database bytes, not evidence rows.
       expect(fixtureDatabase.prepare("SELECT sql FROM sqlite_master WHERE name='idx_positions_zero_pair'").pluck().get())
         .toContain('WHERE lat = 0 AND lon = 0')
+      expect(fixtureDatabase.prepare("SELECT tbl_name FROM sqlite_master WHERE name='idx_mission_events_breadcrumb_removals'").pluck().get())
+        .toBe('mission_events')
       expect(fixtureDatabase.prepare('PRAGMA table_info(tracking_history_checkpoints)').all())
         .toEqual(expect.arrayContaining([
           expect.objectContaining({ name: 'requested_from', notnull: 0 }),

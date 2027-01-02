@@ -29,7 +29,7 @@ import {
 const require = createRequire(import.meta.url)
 const { CURRENT_SCHEMA_VERSION, createElectronMissionStore } = require('../electron/mission-store.cjs')
 
-const BREADCRUMB_PROGRAMME_STORE_SCHEMAS = [13, 14, 15, 16, 17]
+const BREADCRUMB_PROGRAMME_STORE_SCHEMAS = [13, 14, 15, 16, 17, 18]
 const FIXTURE_MISSION_ID = 'fixture-mission-000000000001'
 const FIXTURE_MISSION_NAME = 'SYNTHETIC FIELD-SCALE VALIDATION MISSION'
 const FIXTURE_START_MS = Date.parse('2026-01-01T00:00:00.000Z')
