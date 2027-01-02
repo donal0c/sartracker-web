@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
-import { changesTrackingServer, SERVER_LOCK_MESSAGE } from '../../../shared/tracking-server.mjs'
+import {
+  changesTrackingServer, LOGIN_DESTINATION_MESSAGE, reusesLoginElsewhere, SERVER_LOCK_MESSAGE, trackingServerKey,
+} from '../../../shared/tracking-server.mjs'
 import { useMissionStore } from '../../features/mission/mission-store'
 import { useSettingsApplyStore } from '../../features/settings/settings-apply-store'
 
@@ -21,7 +23,8 @@ import {
 import { createElectronTraccarFetch } from '../traccar-http/electron-traccar-fetch'
 
 const BROWSER_SETTINGS_STORAGE_KEY = 'sartracker:browser-settings'
-const browserSecrets: Partial<Record<TrackingAuthMode, string>> = {}
+/** The one login typed in this tab, with the only server it may be sent to. */
+let browserLogin: { readonly server: string | null; readonly authMode: TrackingAuthMode; readonly secret: string } | null = null
 let tauriSaveTail = Promise.resolve()
 
 type TestConnectionResult = {
@@ -55,6 +58,7 @@ export async function saveAppSettings(input: AppSettingsDraft): Promise<AppSetti
         changesTrackingServer(previous.dataSource.baseUrl, input.dataSource.baseUrl)) {
         throw new Error(SERVER_LOCK_MESSAGE)
       }
+      assertLoginDestination(previous, input)
       return notifySettingsUpdated(await invoke<AppSettings>('save_app_settings', { input }))
     })
     tauriSaveTail = save.then(() => undefined, () => undefined)
@@ -71,10 +75,22 @@ export async function saveAppSettings(input: AppSettingsDraft): Promise<AppSetti
     changesTrackingServer(readBrowserSettings().dataSource.baseUrl, input.dataSource.baseUrl)) {
     throw new Error(SERVER_LOCK_MESSAGE)
   }
+  assertLoginDestination(readBrowserSettings(), input)
   const next = toBrowserSettings(input)
-  updateBrowserSecret(input)
+  // Storage can refuse. The login changes only once its server is stored.
   window.localStorage.setItem(BROWSER_SETTINGS_STORAGE_KEY, JSON.stringify(withoutBrowserSecretState(next)))
+  updateBrowserSecret(input)
   return notifySettingsUpdated(next)
+}
+
+/**
+ * Saves weather links only. This never needs the settings passphrase, and the
+ * desktop app reads nothing else from it [DON-219].
+ */
+export async function saveOrdinarySettings({ weather }: Pick<AppSettingsDraft, 'weather'>): Promise<AppSettings> {
+  const save = window.sartrackerElectron?.saveOrdinarySettings
+  if (save === undefined) throw new Error('Weather links can only be saved separately in the desktop app.')
+  return notifySettingsUpdated(await save({ weather }))
 }
 
 /**
@@ -82,6 +98,7 @@ export async function saveAppSettings(input: AppSettingsDraft): Promise<AppSetti
  */
 export async function testTrackingConnection(input: AppSettingsDraft): Promise<TestConnectionResult> {
   if (isTauriRuntimeAvailable()) {
+    assertLoginDestination(await loadAppSettings(), input)
     return invoke<TestConnectionResult>('test_tracking_connection', { input })
   }
 
@@ -108,6 +125,8 @@ export async function testTrackingConnection(input: AppSettingsDraft): Promise<T
     return { ok: false, message: hostedUrlError }
   }
 
+  if (reusesSavedLogin(readBrowserSettings(), input)) return { ok: false, message: LOGIN_DESTINATION_MESSAGE }
+
   const secret = resolveBrowserSecret(input)
   if (secret === null) {
     return { ok: false, message: 'A provider secret is required before testing the connection.' }
@@ -131,7 +150,7 @@ export async function loadRuntimeBootstrapSettings(
   }
 
   const settings = readBrowserSettings()
-  const secret = browserSecrets[settings.dataSource.authMode]
+  const secret = browserSecretFor(settings.dataSource) ?? undefined
   const hostedUrlError = getHostedTraccarBaseUrlError(
     settings.dataSource.baseUrl,
     createBrowserSettingsValidationContext(),
@@ -246,7 +265,7 @@ function readBrowserSettings(): AppSettings {
       dataSource: {
         ...DEFAULT_APP_SETTINGS.dataSource,
         ...parsed.dataSource,
-        secretPresent: browserSecrets[parsed.dataSource?.authMode as TrackingAuthMode] !== undefined,
+        secretPresent: browserSecretFor({ ...DEFAULT_APP_SETTINGS.dataSource, ...parsed.dataSource }) !== null,
       },
       officialMaps: {
         ...DEFAULT_APP_SETTINGS.officialMaps,
@@ -316,16 +335,27 @@ function toBrowserSettings(input: AppSettingsDraft): AppSettings {
   }
 }
 
-function updateBrowserSecret(input: AppSettingsDraft): void {
-  if (input.dataSource.clearSecret) {
-    delete browserSecrets[input.dataSource.authMode]
-    return
-  }
+/** The browser and legacy desktop stores follow the same rule as Electron main [DON-219]. */
+function reusesSavedLogin(saved: AppSettings, input: AppSettingsDraft): boolean {
+  return (saved.dataSource.secretPresent || input.dataSource.secretPresent || browserLogin !== null)
+    && reusesLoginElsewhere(saved.dataSource.baseUrl, input.dataSource)
+}
 
+function assertLoginDestination(saved: AppSettings, input: AppSettingsDraft): void {
+  if (reusesSavedLogin(saved, input)) throw new Error(LOGIN_DESTINATION_MESSAGE)
+}
+
+/** The login typed in this tab, if it belongs to exactly this server and sign-in type. */
+function browserSecretFor({ baseUrl, authMode }: Pick<AppSettings['dataSource'], 'baseUrl' | 'authMode'>): string | null {
+  return browserLogin?.authMode === authMode && browserLogin.server === trackingServerKey(baseUrl) ? browserLogin.secret : null
+}
+
+/** Keeps one login at most, like Electron, so none outlives the server it was typed for. */
+function updateBrowserSecret(input: AppSettingsDraft): void {
   const nextSecret = input.dataSource.secretInput.trim()
-  if (nextSecret !== '') {
-    browserSecrets[input.dataSource.authMode] = nextSecret
-  }
+  if (!input.dataSource.clearSecret && nextSecret === '') return
+  const { baseUrl, authMode } = input.dataSource
+  browserLogin = input.dataSource.clearSecret ? null : { server: trackingServerKey(baseUrl), authMode, secret: nextSecret }
 }
 
 function resolveBrowserSecret(input: AppSettingsDraft): string | null {
@@ -338,7 +368,7 @@ function resolveBrowserSecret(input: AppSettingsDraft): string | null {
     return nextSecret
   }
 
-  return browserSecrets[input.dataSource.authMode] ?? null
+  return browserSecretFor(input.dataSource)
 }
 
 function withoutBrowserSecretState(settings: AppSettings): AppSettings {
@@ -363,6 +393,8 @@ async function testBrowserTrackingConnection(
   if (input.dataSource.authMode === 'basic') {
     const sessionResponse = await fetchFn(`${baseUrl}/api/session`, {
       method: 'POST',
+      // A redirected form post would repeat the password at the new address.
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
       },

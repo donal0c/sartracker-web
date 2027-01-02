@@ -457,6 +457,25 @@ describe('SettingsWorkspace', () => {
     } finally { act(() => useMissionStore.setState({ phase: 'idle' })) }
   })
 
+  it('asks for the login again when the saved server address is changed [DON-219]', async () => {
+    const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+    arrangeDefaults({ ...DEFAULT_APP_SETTINGS, dataSource: { ...DEFAULT_APP_SETTINGS.dataSource,
+      providerType: 'traccar_http', baseUrl: 'https://team.invalid', email: 'training', secretPresent: true } })
+    render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+    await waitForEnabledButton('[data-testid="settings-save"]')
+    const type = (testId: string, value: string) => act(() => {
+      const field = document.querySelector<HTMLInputElement>(`[data-testid="${testId}"]`)!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    type('settings-provider-url', 'https://other.invalid')
+    expect(getButton('[data-testid="settings-save"]').disabled).toBe(true)
+    expect(getButton('[data-testid="settings-test-connection"]').disabled).toBe(true)
+    expect(document.body.textContent).toContain('The saved login is only sent to the server it was saved for.')
+    type('settings-provider-secret', 'synthetic-new')
+    expect(getButton('[data-testid="settings-save"]').disabled).toBe(false)
+  })
+
   it('closes after a successful save', async () => {
     const onClose = vi.fn()
     const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
@@ -1055,5 +1074,9 @@ async function openSection(section: string): Promise<void> {
   if (section === 'mapping') {
     await act(async () => vi.dynamicImportSettled())
     await waitForElement('[data-testid="official-map-package-status"]')
+  }
+  if (section === 'advanced') {
+    await act(async () => vi.dynamicImportSettled())
+    await waitForElement('[data-testid="settings-storage-location"]')
   }
 }

@@ -1,13 +1,17 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
-const { changesTrackingServer, includesCredentials, SERVER_LOCK_MESSAGE } = require('../shared/tracking-server.mjs')
+const {
+  changesTrackingServer, includesCredentials, LOGIN_DESTINATION_MESSAGE, reusesLoginElsewhere, SERVER_LOCK_MESSAGE,
+} = require('../shared/tracking-server.mjs')
 
 const { syncDirectoryDurably, writeFileDurably } = require('./durable-file.cjs')
 const { isPackageIdentityCurrent, packageReuseFailure } = require('./official-map-package.cjs')
 const { inspectOfficialMapPackageInWorker } = require('./official-map-package-inspector.cjs')
 const { decodeOfficialMapTile } = require('./official-map-tile-decoder.cjs')
 const { createMapInstaller } = require('./official-map-install.cjs')
+const { fetchFromSameServer } = require('./traccar-fetch.cjs')
+const { createTemporaryTrackingLogin } = require('./temporary-tracking-login.cjs')
 
 const SETTINGS_FILE_NAME = 'settings.json'
 // A damaged settings.json is renamed to settings.json.corrupt-<timestamp> and
@@ -38,6 +42,8 @@ const DEFAULT_GROUP_URL_ERROR =
   "The team default group's server address is not a valid http or https URL. Choose the team default again in Settings."
 const PROVIDER_URL_CREDENTIALS_ERROR =
   'Provider URL must not include embedded credentials. Enter credentials in the authentication fields.'
+const MAX_PROTECTED_CHANGES = 1_000
+const TEMPORARY_LOGIN_TIMEOUT_MS = 15_000
 const DEFAULT_INTERVAL_SECONDS = 30
 const MIN_INTERVAL_SECONDS = 5
 const MAX_INTERVAL_SECONDS = 3600
@@ -97,7 +103,7 @@ function createElectronSettingsStore(options) {
   const legacySecretsPath = path.join(userDataPath, LEGACY_SECRETS_FILE_NAME)
   const credentialsPath = path.join(userDataPath, CREDENTIALS_FILE_NAME)
   const safeStorage = options.safeStorage
-  const fetchFn = options.fetchFn ?? fetch
+  const sendOnce = (url, init) => (options.fetchFn ?? fetch)(url, init)
   const platform = options.platform ?? process.platform
   const now = options.now ?? (() => new Date())
   const decodeTile = options.decodeOfficialMapTile ?? decodeOfficialMapTile
@@ -113,10 +119,30 @@ function createElectronSettingsStore(options) {
     }),
   })
 
+  const temporaryLogin = createTemporaryTrackingLogin({
+    readSaved: async () => {
+      const settings = await readPersisted()
+      return { settings, secret: await readSecret(settings.dataSource.authMode, settings.credentialGeneration) }
+    },
+    tryLogin: async (dataSource, secret, beforeSend) => {
+      try {
+        const result = await testTraccarConnection(dataSource, secret, {
+          signal: AbortSignal.timeout(TEMPORARY_LOGIN_TIMEOUT_MS), beforeSend,
+        })
+        return result.ok ? 'ok' : result.refused ? 'refused' : 'unreachable'
+      } catch {
+        return 'unreachable'
+      }
+    },
+    isSearchRunning: async () => await options.getActiveMission() !== null,
+  })
+
   return {
+    temporaryLogin,
     mapInstaller,
-    loadAppSettings,
+    loadAppSettings: () => loadAppSettings(),
     saveAppSettings,
+    saveOrdinarySettings,
     loadRuntimeBootstrapSettings,
     testTrackingConnection,
   }
@@ -184,8 +210,9 @@ function createElectronSettingsStore(options) {
       .catch(() => undefined)
   }
 
-  async function loadAppSettings() {
-    const persisted = await readPersisted()
+  /** @param {boolean} [holdsQueue] true inside the Save queue, which must never wait for itself */
+  async function loadAppSettings(holdsQueue = false) {
+    const persisted = await readPersisted(holdsQueue)
     persisted.officialMaps.packages = persisted.officialMaps.packages.map(revalidateOfficialMapPackage)
     return toView(
       persisted,
@@ -198,6 +225,16 @@ function createElectronSettingsStore(options) {
     return runExclusive(() => persistAppSettings(input, options))
   }
 
+  /**
+   * Saves the one part of settings that never needs the passphrase. Nothing
+   * else in the request is read, so an old form cannot carry a protected value
+   * in with it [DON-219].
+   */
+  function saveOrdinarySettings(input) {
+    if (!Array.isArray(input?.weather?.links)) return Promise.reject(new Error('Weather links are invalid.'))
+    return runExclusive(async () => saveWeather(await readPersisted(true), input.weather))
+  }
+
   /** Persists a settings revision and its local roster provenance in the same atomic file. */
   async function persistAppSettings(input, options) {
     // A damaged file reads as defaults (already set aside), so Save repairs it [M-47].
@@ -207,6 +244,10 @@ function createElectronSettingsStore(options) {
       previous.credentialGeneration,
     )
     validateSettingsDraft(input, existingSecretPresent)
+    await assertLoginDestination(previous.dataSource.baseUrl, input.dataSource)
+    if (previous.settingsRecovery !== null && changesOnlyWeather(previous, input)) {
+      return saveWeather(previous, input.weather)
+    }
     const sourceMetadata = await readOfficialMapSourceMetadata(input.officialMaps)
 
     const persist = async () => {
@@ -283,6 +324,15 @@ function createElectronSettingsStore(options) {
         }
         if (mission !== null) throw new Error(SERVER_LOCK_MESSAGE)
       }
+      // Access can end while maps or the mission are being checked, so ask
+      // again here, before either file changes [DON-219].
+      const access = await options.authorizeChange?.()
+      const changed = access === 'unlocked' ? describeProtectedChanges(previous, next, input.dataSource) : []
+      const protectedChanges = [
+        ...previous.protectedChanges,
+        ...(changed.length === 0 ? [] : [{ recordedAt: now().toISOString(), authority: 'local_settings_passphrase', changed }]),
+      ].slice(-MAX_PROTECTED_CHANGES)
+      if (protectedChanges.length > 0) next.protectedChanges = protectedChanges
       const credentialGeneration = await updateSecrets(
         input.dataSource,
         previous.credentialGeneration,
@@ -293,6 +343,10 @@ function createElectronSettingsStore(options) {
       await writeJsonAtomically(settingsPath, next, {
         beforeRename: () => mapInstaller.checkCandidate(candidate),
       })
+      // Only a stored change ends a temporary password: after a failed save it
+      // may be all that keeps tracking connected [DON-221].
+      if (['providerType', 'baseUrl', 'authMode', 'email'].some((key) => previous.dataSource[key] !== next.dataSource[key])
+        || input.dataSource.clearSecret || readOptionalString(input.dataSource.secretInput).trim() !== '') temporaryLogin.drop()
       if (gap !== null) {
         logSettingsEvent({
           level: 'warn',
@@ -338,10 +392,44 @@ function createElectronSettingsStore(options) {
     return persist()
   }
 
+  /**
+   * Refuses to reuse the saved login at another address. Any sign-in type
+   * counts, and an unreadable login counts too: either could be picked up by a
+   * later save [DON-219].
+   */
+  async function assertLoginDestination(savedBaseUrl, dataSource) {
+    if (!reusesLoginElsewhere(savedBaseUrl, dataSource)) return
+    const credentials = await readCredentials(credentialsPath)
+    const legacy = await readLegacySecrets()
+    const mayHoldLogin = credentials.readError === true || legacy.readError === true
+      || ['basic', 'bearer'].some((mode) => credentials.traccar?.[mode] === undefined
+        ? legacy[mode]?.encrypted !== undefined
+        : credentials.traccar[mode]?.secret !== null)
+    if (mayHoldLogin) throw new Error(LOGIN_DESTINATION_MESSAGE)
+  }
+
+  /**
+   * Replaces only the weather links, leaving every other saved value exactly as
+   * it is on disk. While damaged settings wait to be re-entered, the new file
+   * keeps naming the one set aside, so the warning survives [DON-219].
+   */
+  async function saveWeather(previous, weather) {
+    const file = await readSettingsFile(settingsPath)
+    if (file.state === 'damaged') throw new Error('Saved settings changed while saving. Close Settings and try again.')
+    const next = {
+      ...(file.state === 'ok' ? file.parsed : {}),
+      weather: normalizeWeather(weather),
+      ...(previous.settingsRecovery === null ? {} : { settingsRecoveryPending: previous.settingsRecovery }),
+    }
+    await writeJsonAtomically(settingsPath, next)
+    return loadAppSettings(true)
+  }
+
   async function loadRuntimeBootstrapSettings(forceConnect = false) {
     const persisted = await readPersisted()
     const hasUnusedRoots = describeUnusedMissionRoots(persisted.unusedMissionRoots) !== null
-    const secretResult = await readSecret(
+    const temporaryPassword = temporaryLogin.passwordFor(persisted)
+    const secretResult = temporaryPassword !== null ? { value: temporaryPassword } : await readSecret(
       persisted.dataSource.authMode,
       persisted.credentialGeneration,
     )
@@ -389,27 +477,38 @@ function createElectronSettingsStore(options) {
     }
   }
 
-  async function testTrackingConnection(input) {
+  /** Tests the form, or with `savedOnly` the saved connection whatever the form holds. */
+  async function testTrackingConnection(draft, { savedOnly = false } = {}) {
     const persisted = await readPersisted()
+    const input = savedOnly
+      ? { ...draft, missionDefaults: persisted.missionDefaults, dataSource: { ...persisted.dataSource, secretInput: '', clearSecret: false } }
+      : draft
     const existingSecretPresent = await hasSecret(
       input.dataSource.authMode,
       persisted.credentialGeneration,
     )
     validateSettingsDraft(input, existingSecretPresent)
+    await assertLoginDestination(persisted.dataSource.baseUrl, input.dataSource)
 
     if (input.dataSource.providerType !== 'traccar_http') {
       return { ok: false, message: 'Select the Traccar HTTP provider first.' }
     }
 
-    const secret = await resolveDraftSecret(input.dataSource)
+    const secret = await resolveDraftSecret(input.dataSource, persisted.credentialGeneration)
     if (secret === null) {
       return { ok: false, message: 'A provider secret is required before testing the connection.' }
     }
 
-    return testTraccarConnection(input.dataSource, secret)
+    const result = await testTraccarConnection(input.dataSource, secret)
+    return savedOnly ? { ...result, message: `Tested the saved connection, not unsaved changes. ${result.message}` } : result
   }
 
-  async function resolveDraftSecret(dataSource) {
+  /**
+   * Reads the login for a connection test. `credentialGeneration` comes from the
+   * same settings read as the address, so a login saved meanwhile for another
+   * server does not match and is refused rather than sent [DON-219].
+   */
+  async function resolveDraftSecret(dataSource, credentialGeneration) {
     if (dataSource.clearSecret) {
       return null
     }
@@ -419,8 +518,7 @@ function createElectronSettingsStore(options) {
       return nextSecret
     }
 
-    const persisted = await readPersisted()
-    const result = await readSecret(dataSource.authMode, persisted.credentialGeneration)
+    const result = await readSecret(dataSource.authMode, credentialGeneration)
     if (result.unsafeReason !== undefined) {
       throw new Error(result.unsafeReason)
     }
@@ -586,12 +684,18 @@ function createElectronSettingsStore(options) {
     await writeJsonAtomically(credentialsPath, next, { mode: CREDENTIAL_FILE_MODE })
   }
 
-  async function testTraccarConnection(dataSource, secret) {
+  /** `beforeSend` runs before every request, redirects included, and stops it by throwing. */
+  async function testTraccarConnection(dataSource, secret, { signal, beforeSend } = {}) {
+    const fetchFn = (url, init) => fetchFromSameServer(async (...request) => {
+      await beforeSend?.()
+      return sendOnce(...request)
+    }, url, init)
     const baseUrl = normalizeBaseUrl(dataSource.baseUrl)
 
     if (dataSource.authMode === 'basic') {
       const sessionResponse = await fetchFn(`${baseUrl}/api/session`, {
         method: 'POST',
+        ...(signal === undefined ? {} : { signal }),
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
@@ -602,10 +706,14 @@ function createElectronSettingsStore(options) {
       })
 
       if (!sessionResponse.ok) {
-        return { ok: false, message: `Authentication failed: ${sessionResponse.status}` }
+        return {
+          ok: false, message: `Authentication failed: ${sessionResponse.status}`,
+          ...(signal === undefined ? {} : { refused: isRefusal(sessionResponse) }),
+        }
       }
 
       const devicesResponse = await fetchFn(`${baseUrl}/api/devices`, {
+        ...(signal === undefined ? {} : { signal }),
         headers: {
           Accept: 'application/json',
           Authorization: `Basic ${Buffer.from(`${dataSource.email.trim()}:${secret}`).toString('base64')}`,
@@ -617,6 +725,7 @@ function createElectronSettingsStore(options) {
         message: devicesResponse.ok
           ? 'Connection successful.'
           : `Device fetch failed: ${devicesResponse.status}`,
+        ...(signal === undefined ? {} : { refused: isRefusal(devicesResponse) }),
       }
     }
 
@@ -636,6 +745,11 @@ function createElectronSettingsStore(options) {
   }
 }
 
+/** True when the server answered and said no to the login itself. */
+function isRefusal(response) {
+  return response.status === 401 || response.status === 403
+}
+
 /**
  * Normalizes parsed settings.json contents. `settingsRecovery` names the kept
  * damaged file while settings have not been saved since it was set aside.
@@ -645,8 +759,9 @@ function createElectronSettingsStore(options) {
  */
 function normalizePersistedSettings(parsed, settingsRecovery) {
   return {
-    settingsRecovery,
+    settingsRecovery: settingsRecovery ?? readPendingSettingsRecovery(parsed.settingsRecoveryPending),
     settingsRecoveries: readSettingsRecoveries(parsed.settingsRecoveries),
+    protectedChanges: Array.isArray(parsed.protectedChanges) ? parsed.protectedChanges : [],
     unusedMissionRoots: readUnusedMissionRoots(parsed.missionDefaults),
     unusedMissionRootRemovals: readUnusedMissionRootRemovals(parsed.unusedMissionRootRemovals),
     credentialGeneration: readCredentialGeneration(parsed.credentialGeneration),
@@ -756,6 +871,48 @@ async function setAsideDamagedSettings(settingsPath, now) {
   }
   await syncDirectoryDurably(path.dirname(settingsPath))
   return { setAsideFileName: path.basename(setAsidePath) }
+}
+
+/**
+ * Reads the marker left when only weather links were saved after damage: the
+ * other settings are still defaults nobody has confirmed [DON-219].
+ */
+function readPendingSettingsRecovery(value) {
+  if (value === undefined) return null
+  if (typeof value?.setAsideFileName !== 'string' || !value.setAsideFileName.startsWith(`${SETTINGS_FILE_NAME}.corrupt-`)) {
+    throw new Error('The record of damaged settings is invalid. Contact support before saving settings.')
+  }
+  return { setAsideFileName: value.setAsideFileName }
+}
+
+/**
+ * Names the kinds of protected setting a save changed, never their values. The
+ * shared passphrase cannot show who made the change [DON-219].
+ */
+function describeProtectedChanges(previous, next, dataSource) {
+  const { coordinatorRoster, adminRoster, ...defaults } = previous.missionDefaults
+  const { coordinatorRoster: nextCoordinators, adminRoster: nextAdmins, ...nextDefaults } = next.missionDefaults
+  const maps = (value) => [value.sourceType, value.sourcePath, readOfficialMapPackageKeys(value.packages)]
+  const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b)
+  return [
+    ['rosters', differs([coordinatorRoster, adminRoster], [nextCoordinators, nextAdmins])],
+    ['mission_defaults', differs(defaults, nextDefaults)],
+    ['tracking_connection', differs(previous.dataSource, next.dataSource)],
+    ['tracking_login', Boolean(dataSource.clearSecret) || readOptionalString(dataSource.secretInput).trim() !== ''],
+    ['maps', differs(maps(previous.officialMaps), maps(next.officialMaps))],
+  ].filter(([, isChanged]) => isChanged).map(([name]) => name)
+}
+
+/** True when a draft differs from the loaded settings in its weather links and nothing else. */
+function changesOnlyWeather(previous, input) {
+  const maps = (value) => [value?.sourceType === 'mapgenie_file' ? 'mapgenie_file' : 'none',
+    readOptionalString(value?.sourcePath).trim(), readOfficialMapPackageKeys(value?.packages)]
+  const other = (value) => JSON.stringify([
+    normalizeMissionDefaults(value.missionDefaults), normalizeDataSource(value.dataSource), maps(value.officialMaps),
+  ])
+  return !input.dataSource.clearSecret && readOptionalString(input.dataSource.secretInput).trim() === ''
+    && other(previous) === other(input)
+    && JSON.stringify(normalizeWeather(previous.weather)) !== JSON.stringify(normalizeWeather(input.weather))
 }
 
 /** Finds the newest set-aside settings file while settings.json is missing. */

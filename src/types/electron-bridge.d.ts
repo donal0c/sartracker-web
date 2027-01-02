@@ -79,12 +79,25 @@ export type SupportBundleExportOptions = {
   readonly timeFrame?: SupportBundleTimeFrame
 }
 
+/** A temporary tracking password is never sent back, only whether one is in use. */
+export type TemporaryLoginReply = {
+  readonly code: 'active' | 'none' | 'invalid' | 'busy' | 'noMission' | 'unavailable'
+    | 'savedWorks' | 'refused' | 'unreachable' | 'changed'
+}
+
 export type SarTrackerElectronBridge = {
+  /** With no input, says whether one is in use, or cannot be because the saved login is not a username login. */
+  readonly temporaryTrackingLogin?: (input?: { readonly password: string }) => Promise<TemporaryLoginReply>
   readonly what3words?: import('../features/coordinates/what3words').WordRequest
   readonly checkOfficialMapView?: (request: OfficialMapViewRequest) => Promise<OfficialMapViewQualification>
   readonly onOfficialMapPackagesChanged?: (listener: () => void) => () => void
   readonly errorReporting?: (choice?: boolean) => Promise<boolean | null>
   readonly loadAppSettings: () => Promise<AppSettings>
+  readonly saveOrdinarySettings?: (input: Pick<AppSettingsDraft, 'weather'>) => Promise<AppSettings>
+  readonly loadSettingsAccess?: () => Promise<import('../features/settings/settings-access-types').SettingsAccessStatus>
+  readonly settingsAccess?: (
+    input: import('../features/settings/settings-access-types').SettingsAccessAction,
+  ) => Promise<import('../features/settings/settings-access-types').SettingsAccessReply>
   readonly saveAppSettings: (input: AppSettingsDraft) => Promise<AppSettings>
   readonly testTrackingConnection?: (input: AppSettingsDraft) => Promise<{
     readonly ok: boolean

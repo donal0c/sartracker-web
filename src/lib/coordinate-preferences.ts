@@ -15,14 +15,16 @@ export function readCoordinateDisplayMode(): CoordinateDisplayMode {
   }
 }
 
-export function persistCoordinateDisplayMode(mode: CoordinateDisplayMode): void {
+/** Returns false when this computer refused to store the choice. */
+export function persistCoordinateDisplayMode(mode: CoordinateDisplayMode): boolean {
   if (typeof window === 'undefined') {
-    return
+    return false
   }
 
   try {
     window.localStorage.setItem(COORDINATE_DISPLAY_MODE_STORAGE_KEY, mode)
+    return true
   } catch {
-    // Ignore local preference persistence failures in locked-down browsers.
+    return false
   }
 }

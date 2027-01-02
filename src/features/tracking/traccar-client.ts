@@ -302,6 +302,9 @@ export function createTraccarClient(
     const response = await fetchFn(`${baseUrl}/api/session`, {
       ...(signal === undefined ? {} : { signal }),
       method: 'POST',
+      // A redirected form post would repeat the password at the new address.
+      // Electron main follows redirects within the same server itself.
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
       },

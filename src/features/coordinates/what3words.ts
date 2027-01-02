@@ -22,6 +22,7 @@ export const wordMessages = {
   desktop: 'Online lookup is available in the desktop app only.',
   busy: 'Another what3words action is still running. Try again shortly.',
   cancelled: 'Lookup cancelled.',
+  locked: 'The saved key is protected. Enter the settings passphrase at the top of Settings, then try again. Use until quit works without it.',
   failed: 'The desktop app could not confirm this action. Check the key before trying again.',
 } as const
 

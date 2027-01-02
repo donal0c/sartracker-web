@@ -3,7 +3,7 @@ import { requestWords, saveKeyFailure, wordMessages, type WordAction } from '../
 import { SettingsGroup } from './settings-fields'
 
 /** Secret entry stays outside the general settings draft, persistence and diagnostics. */
-export function What3wordsSettings() {
+export function What3wordsSettings({ locked, onRefused }: { readonly locked: boolean, readonly onRefused: () => void }) {
   const input = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [temporary, setTemporary] = useState(false)
@@ -39,6 +39,7 @@ export function What3wordsSettings() {
     setConfirm(false)
     const result = await requestWords(action === 'save' || action === 'session' ? { action, key }
       : action === 'test' ? { action, id: operation.testId! } : { action })
+    if (result.code === 'locked') onRefused()
     if (pending.current !== operation) return
     const status = await requestWords({ action: 'status' })
     if (pending.current !== operation) return
@@ -60,14 +61,15 @@ export function What3wordsSettings() {
           data-testid="what3words-key" />
       </label>
       <div className="flex flex-wrap gap-2 text-sm">
-        <button type="button" className="sar-button px-3 py-2" disabled={busy || !entered} onClick={() => void run('save')}>Save or replace key</button>
+        <button type="button" className="sar-button px-3 py-2" disabled={locked || busy || !entered} onClick={() => void run('save')}>Save or replace key</button>
         <button type="button" className="sar-button px-3 py-2" disabled={busy || !entered} onClick={() => void run('session')}>Use until quit</button>
         {temporary && <button type="button" className="sar-button px-3 py-2" disabled={busy} onClick={() => void run('clearSession')}>Clear temporary key</button>}
-        <button type="button" className="sar-button px-3 py-2" disabled={busy}
+        <button type="button" className="sar-button px-3 py-2" disabled={locked || busy}
           onClick={() => confirm ? void run('remove') : setConfirm(true)}>
           {confirm ? 'Confirm removal of saved and temporary keys' : 'Remove key'}
         </button>
       </div>
+      {locked && <p className="sar-helper-text">Saving or removing the key needs the settings passphrase.</p>}
       {temporary && <p className="sar-helper-text">{wordMessages.session}</p>}
       <p className="sar-helper-text">Testing sends the active key and ///filled.count.soap to what3words and uses one lookup. Save the key or choose Use until quit first.</p>
       <button type="button" className="sar-button px-3 py-2 text-sm" disabled={busy || entered} onClick={() => void run('test')}>Test active key online</button>

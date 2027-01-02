@@ -18,6 +18,20 @@ export function changesTrackingServer(previous, next) {
   return saved !== null && saved !== trackingServerKey(next)
 }
 
+export const LOGIN_DESTINATION_MESSAGE =
+  'The server address has changed. Enter the password or token for that server, or clear the stored one. The saved login is only sent to the server it was saved for.'
+
+/**
+ * True when a draft would send the saved login to a server it was not saved
+ * for. A newly typed login, or clearing the saved one, is the operator's own
+ * decision about the new address [DON-219].
+ */
+export function reusesLoginElsewhere(savedBaseUrl, dataSource) {
+  if (dataSource.clearSecret || (dataSource.secretInput ?? '').trim() !== '') return false
+  const next = trackingServerKey(dataSource.baseUrl)
+  return next !== null && next !== trackingServerKey(savedBaseUrl)
+}
+
 /** Reject secrets embedded in either the authority or parameters. */
 export function includesCredentials(url) {
   return url.username !== '' || url.password !== '' ||

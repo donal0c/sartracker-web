@@ -13,9 +13,12 @@ import { exportDiagnosticsReport } from '../../infrastructure/support-report/tau
 /** Lists registered offline official map packages with readiness and coverage checks. */
 export function OfficialMapPackageStatus({
   draft,
+  locked,
   onRemove,
 }: {
   readonly draft: AppSettingsDraft
+  /** Registered maps cannot be removed; an unsaved one still can. */
+  readonly locked: boolean
   readonly onRemove: (packageId: string) => void
 }) {
   const packages = draft.officialMaps.packages
@@ -103,6 +106,7 @@ export function OfficialMapPackageStatus({
               <OfficialMapPackageManifestCard
                 key={mapPackage.id}
                 mapPackage={mapPackage}
+                removeDisabled={locked && mapPackage.status !== 'pending'}
                 coverageCheck={coverageChecks[mapPackage.id] ?? null}
                 onCheckCoverage={() => handleCoverageCheck(mapPackage)}
                 onRemove={() => onRemove(mapPackage.id)}
@@ -138,11 +142,13 @@ function revealPendingResult(element: HTMLParagraphElement | null) {
 
 function OfficialMapPackageManifestCard({
   mapPackage,
+  removeDisabled,
   coverageCheck,
   onCheckCoverage,
   onRemove,
 }: {
   readonly mapPackage: OfficialMapPackageSettings
+  readonly removeDisabled: boolean
   readonly coverageCheck: PackageManifestCoverageCheck | null
   readonly onCheckCoverage: () => void
   readonly onRemove: () => void
@@ -227,7 +233,8 @@ function OfficialMapPackageManifestCard({
           Check package bounds
         </button>
         <button
-          className="sar-button px-2 py-1 text-[10px] font-bold uppercase tracking-wider"
+          className="sar-button px-2 py-1 text-[10px] font-bold uppercase tracking-wider disabled:opacity-40"
+          disabled={removeDisabled}
           data-testid={`remove-official-map-package-${mapPackage.id}`}
           onClick={onRemove}
           type="button"

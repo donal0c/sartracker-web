@@ -105,10 +105,18 @@ function createWhat3words({ store, fetchFn = fetch }) {
 }
 
 /** Keep the sender check ahead of all credential and network operations. */
-function registerWhat3words({ ipcMain, validateIpcSender, userDataPath, safeStorage }) {
+function registerWhat3words({ ipcMain, validateIpcSender, userDataPath, safeStorage, authorizeChange }) {
   const request = createWhat3words({ store: createWordKeyStore({ userDataPath, safeStorage }) })
-  ipcMain.handle('sartracker:what3words', (event, input) => {
+  ipcMain.handle('sartracker:what3words', async (event, input) => {
     validateIpcSender(event)
+    // The saved key is protected. Lookups and a temporary key stay open to all.
+    if (input?.action === 'save' || input?.action === 'remove') {
+      try {
+        await authorizeChange?.(event.sender, `protected_what3words_${input.action}`)
+      } catch {
+        return { code: 'locked' }
+      }
+    }
     return request(input)
   })
 }
