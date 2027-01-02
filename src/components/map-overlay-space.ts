@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { useCallback, type RefCallback, type RefObject } from 'react'
 
 /** Height of the map warning stack at the bottom right, read by Map Tools (DON-369). */
 export const MAP_ALERTS_HEIGHT_VAR = '--sar-map-alerts-height'
@@ -8,28 +8,29 @@ export const GPX_NOTICE_RESERVE_VAR = '--sar-gpx-notice-reserve'
 /**
  * Publishes an overlay's live height as a CSS variable on its map container, so
  * Map Tools can stop above it instead of being drawn over it, or over it.
- * `format` turns the measured pixels into the variable's value. The overlay is
- * measured when it appears and when its size changes, never because its owner
- * rendered again: the map renders on every pointer move.
+ * `format` turns the measured pixels into the variable's value, and must not
+ * change between renders. Put the returned ref on the overlay; it also keeps
+ * `ref` current. The overlay is measured when it appears, when it moves between
+ * the map and the mission card, even if its owner does not render then, and when
+ * its size changes. An ordinary render never measures it: the map renders on
+ * every pointer move.
  */
-export function usePublishMapOverlayHeight(
-  ref: RefObject<HTMLElement | null>,
+export function usePublishMapOverlayHeight<T extends HTMLElement>(
+  ref: RefObject<T | null>,
   variable: string,
-  format: (heightPx: number) => string = (heightPx) => `${heightPx}px`,
-): void {
-  const published = useRef<{ readonly element: HTMLElement; readonly stop: () => void } | null>(null)
-  // Runs after each render only to notice that the overlay appeared, went or moved to another container.
-  useLayoutEffect(() => {
-    const element = ref.current
-    if (published.current?.element === element) return
-    published.current?.stop()
-    published.current = element === null ? null : { element, stop: publishHeight(element, variable, format) }
-  })
-  useLayoutEffect(() => () => {
-    published.current?.stop()
-    published.current = null
-  }, [])
+  format: (heightPx: number) => string = formatPixels,
+): RefCallback<T> {
+  return useCallback((element: T) => {
+    ref.current = element
+    const stop = publishHeight(element, variable, format)
+    return () => {
+      stop()
+      ref.current = null
+    }
+  }, [ref, variable, format])
 }
+
+const formatPixels = (heightPx: number) => `${heightPx}px`
 
 /** Keeps the variable equal to the element's height until the returned function is called. */
 function publishHeight(element: HTMLElement, variable: string, format: (heightPx: number) => string): () => void {

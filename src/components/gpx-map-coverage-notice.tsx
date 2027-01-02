@@ -20,7 +20,7 @@ export function GpxMapCoverageNotice() {
     (state.savedCopies?.length ? 'Saved GPX copies enabled. ' + (state.statusUnavailable || state.heldGpxIds?.length ? '' : 'Files missing. ') + 'Do not assume coverage. ' : '') +
     (state.mapCoverageNotice ?? '')) || null)
   const noticeRef = useRef<HTMLDivElement>(null)
-  usePublishMapOverlayHeight(noticeRef, GPX_NOTICE_RESERVE_VAR, formatNoticeReserve)
+  const publishedNoticeRef = usePublishMapOverlayHeight(noticeRef, GPX_NOTICE_RESERVE_VAR, formatNoticeReserve)
   if (notice === null) return null
   return (
     <MapWarningPlacement>
@@ -28,7 +28,7 @@ export function GpxMapCoverageNotice() {
       aria-live="polite"
       className="sar-gpx-map-coverage-notice pointer-events-auto absolute left-4 z-[15] max-w-[min(24rem,calc(100%-2rem))] border border-amber-300/80 bg-stone-950/95 px-3 py-1.5 text-[11px] font-bold text-amber-100 shadow-lg shadow-black/40 line-clamp-2"
       data-testid="gpx-map-coverage-notice"
-      ref={noticeRef}
+      ref={publishedNoticeRef}
       role="status"
       title={notice}
     >

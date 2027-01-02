@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, useRef } from 'react'
+import { act, memo, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,8 +12,24 @@ let observers: { callback: () => void, live: boolean }[] = []
 
 function Overlay({ shown, tick }: { readonly shown: boolean, readonly tick: number }) {
   const ref = useRef<HTMLDivElement>(null)
-  usePublishMapOverlayHeight(ref, VARIABLE)
-  return shown ? <div data-testid="overlay" data-tick={tick} ref={ref} /> : null
+  const overlayRef = usePublishMapOverlayHeight(ref, VARIABLE)
+  return shown ? <div data-testid="overlay" data-tick={tick} ref={overlayRef} /> : null
+}
+
+let moveToCard: (card: HTMLElement | null) => void = () => undefined
+
+/** Moves its overlay between the map and the mission card by itself, as the real placement does. */
+const Placement = memo(function Placement({ overlayRef }: { readonly overlayRef: Ref<HTMLDivElement> }) {
+  const [card, setCard] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => { moveToCard = setCard }, [])
+  const overlay = <div data-testid="overlay" ref={overlayRef} />
+  return card === null ? overlay : createPortal(overlay, card)
+})
+
+function MovingOverlay({ onRender }: { readonly onRender: () => void }) {
+  onRender()
+  const ref = useRef<HTMLDivElement>(null)
+  return <Placement overlayRef={usePublishMapOverlayHeight(ref, VARIABLE)} />
 }
 
 describe('publishing an overlay height', () => {
@@ -74,5 +91,25 @@ describe('publishing an overlay height', () => {
     act(() => root.render(null))
     expect(host.style.getPropertyValue(VARIABLE)).toBe('')
     expect(observers.filter((observer) => observer.live)).toHaveLength(0)
+  })
+
+  it('follows an overlay that moves to the card and back while its owner does not render', () => {
+    const card = document.createElement('div')
+    const ownerRendered = vi.fn()
+    act(() => root.render(<MovingOverlay onRender={ownerRendered} />))
+    expect(host.style.getPropertyValue(VARIABLE)).toBe('40px')
+    for (const returnedHeight of [64, 90]) {
+      act(() => moveToCard(card))
+      expect(card.querySelector('[data-testid="overlay"]')).not.toBeNull()
+      expect(host.style.getPropertyValue(VARIABLE)).toBe('')
+      expect(card.style.getPropertyValue(VARIABLE)).toBe('40px')
+      height = returnedHeight
+      act(() => moveToCard(null))
+      expect(host.style.getPropertyValue(VARIABLE)).toBe(`${returnedHeight}px`)
+      expect(card.style.getPropertyValue(VARIABLE)).toBe('')
+      expect(observers.filter((observer) => observer.live)).toHaveLength(1)
+      height = 40
+    }
+    expect(ownerRendered).toHaveBeenCalledTimes(1)
   })
 })

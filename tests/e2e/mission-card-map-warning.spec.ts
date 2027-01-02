@@ -161,6 +161,33 @@ for (const { name, viewport, deviceScaleFactor } of LAYOUTS) {
       await expectNothingCovered(page, 'start card')
     })
 
+    test('measures the warnings where they are after the card is closed and reopened by keyboard', async ({ page }) => {
+      await openMissionPanel(page)
+      await showGpxNotice(page)
+      await raiseOverlayWarnings(page)
+      await expectWarningBesideCard(page, 'start card')
+      await settleMap(page)
+
+      // No pointer moves from here on: a pointer over the map renders it again and would hide a missed measurement.
+      for (const round of ['first', 'second']) {
+        await page.getByTestId('ws-mission-close').press('Enter')
+        await expect(page.getByTestId('ws-mission-host')).toBeHidden()
+        await expectWarningHeightsPublished(page, `${round} close`)
+        for (const menu of ['drawing-toolbar', 'basemap-switcher'] as const) {
+          const toggle = page.getByTestId(menu).locator('button[aria-expanded]').first()
+          await toggle.press('Enter')
+          await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+          await expectWarningHeightsPublished(page, `${round} close, ${menu} open`)
+          await expectMenuClearOfWarnings(page, menu, `${round} close`)
+          await toggle.press('Enter')
+          await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        }
+        await page.getByTestId('ws-mission-button').press('Enter')
+        await expectWarningBesideCard(page, `${round} reopen`)
+        await expectWarningHeightsPublished(page, `${round} reopen`)
+      }
+    })
+
     test('puts the warning back at its usual place once the card is closed', async ({ page }) => {
       await openMissionPanel(page)
       await expectWarningBesideCard(page, 'start card')
@@ -210,6 +237,42 @@ async function raiseOverlayWarnings(page: Page): Promise<void> {
       useMapOverlayWarningStore.getState().raiseWarning({ ...warning, registrationId: `card-fixture-${family}` as typeof warning.registrationId })
     }
   })
+}
+
+/** Waits until no map work is left that could render the warnings again by itself. */
+async function settleMap(page: Page): Promise<void> {
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 1_000)))
+}
+
+/** The map reserves exactly the height of the warnings it holds now, and nothing for those the card holds. */
+async function expectWarningHeightsPublished(page: Page, label: string): Promise<void> {
+  await expect.poll(() => page.evaluate(() => {
+    const map = document.querySelector('[data-testid="map-container"]')!.parentElement!
+    return ([['map-degraded-alert', '--sar-map-alerts-height'], ['gpx-map-coverage-notice', '--sar-gpx-notice-reserve']] as const).map(([id, variable]) => {
+      const element = document.querySelector(`[data-testid="${id}"]`)!
+      const reserved = map.style.getPropertyValue(variable)
+      if (element.parentElement !== map) return reserved === '' ? 'right' : `${id} is in the card but the map reserves ${reserved}`
+      const height = element.getBoundingClientRect().height
+      return Math.abs(Number(/[\d.]+/u.exec(reserved)?.[0] ?? 0) - height) < 1 ? 'right' : `${id} is ${height}px but the map reserves ${reserved || 'nothing'}`
+    })
+  }), { message: label, timeout: 2_000 }).toEqual(['right', 'right'])
+}
+
+/**
+ * An open map menu and the returned warnings do not share any part of the map. A menu already cut to its
+ * smallest usable height may reach the GPX notice in a window under 500px high: there is no room for both.
+ */
+async function expectMenuClearOfWarnings(page: Page, menu: string, label: string): Promise<void> {
+  await expect.poll(() => page.evaluate((id) => {
+    const element = document.querySelector(`[data-testid="${id}"]`)!
+    const box = element.getBoundingClientRect()
+    const smallest = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 8.5
+    return ['map-degraded-alert', 'gpx-map-coverage-notice'].filter((other) => {
+      if (other === 'gpx-map-coverage-notice' && window.innerHeight < 500 && box.height <= smallest + 0.5) return false
+      const warning = document.querySelector(`[data-testid="${other}"]`)!.getBoundingClientRect()
+      return box.left < warning.right && warning.left < box.right && box.top < warning.bottom - 0.5 && warning.top < box.bottom - 0.5
+    })
+  }, menu), { message: `${label}, ${menu}`, timeout: 2_000 }).toEqual([])
 }
 
 async function submitArchiveCustody(page: Page): Promise<void> {

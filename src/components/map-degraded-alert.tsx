@@ -24,7 +24,7 @@ type MapDegradedAlertProps = {
 export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail, gridStatus }: MapDegradedAlertProps) {
   const regionRef = useRef<HTMLDivElement>(null)
   // Map Tools stops above the warnings, so neither is drawn over the other (DON-369).
-  usePublishMapOverlayHeight(regionRef, MAP_ALERTS_HEIGHT_VAR)
+  const publishedRegionRef = usePublishMapOverlayHeight(regionRef, MAP_ALERTS_HEIGHT_VAR)
   const showMapDegraded = mapHealth.status === 'degraded'
   const showOfflineWarning = offlineReadiness.tone === 'danger' || offlineReadiness.tone === 'warning'
   const overlayWarnings = mapHealth.overlayWarnings ?? []
@@ -102,7 +102,7 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
       aria-label={`Active map alerts${overlayWarnings.length > 0 ? `, ${overlayWarningCountLabel}` : ''}`}
       className="pointer-events-none absolute bottom-[calc(var(--sar-coordinate-bar-height,72px)+var(--sar-map-scale-gap)+var(--sar-map-scale-height)+var(--sar-gpx-notice-reserve,0px)+0.5rem)] right-3 z-[15] flex max-h-[min(50%,calc(100%-var(--sar-coordinate-bar-height,72px)-var(--sar-map-scale-gap)-var(--sar-map-scale-height)-var(--sar-gpx-notice-reserve,0px)-1.5rem))] max-w-[min(22rem,calc(100%-2rem))] flex-col items-end gap-2 overflow-y-auto"
       data-testid="map-degraded-alert"
-      ref={regionRef}
+      ref={publishedRegionRef}
       role="region"
       tabIndex={0}
     >
