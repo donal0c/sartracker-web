@@ -5,6 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const reloadSettings = vi.hoisted(() => vi.fn())
 vi.mock('../../src/features/runtime/app-runtime-controller', () => ({ getAppRuntimeController: () => ({ reloadSettings }) }))
 
+vi.mock('../../src/components/tracking-status-panel', () => ({ SimplifiedTrackingStatusPanel: () => null }))
+
+import { useMissionStore } from '../../src/features/mission/mission-store'
+import { useTrackingStore } from '../../src/features/tracking/tracking-store'
+import type { TrackingConnectionStatus } from '../../src/features/tracking/tracking-types'
+import { TrackingDetails } from '../../src/components/workspace/workspace-chrome'
+
+const ONLINE: TrackingConnectionStatus = { mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null }
+const REFUSED: TrackingConnectionStatus = { ...ONLINE, mode: 'offline', consecutiveFailures: 1, warning: 'Refused', warningCodes: ['auth_failed'] }
+const UNREADABLE: TrackingConnectionStatus = { ...ONLINE, mode: 'idle', warning: 'Unreadable', warningCodes: ['tracking_credentials_unreadable'] }
+
 describe('temporary tracking password panel [DON-221]', () => {
   let root: Root
   let host: HTMLDivElement
@@ -13,7 +24,7 @@ describe('temporary tracking password panel [DON-221]', () => {
   const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
   async function show(loginFailed: boolean) {
     const { TemporaryTrackingLogin } = await import('../../src/components/workspace/temporary-tracking-login')
-    await act(async () => root.render(React.createElement(TemporaryTrackingLogin, { loginFailed })))
+    await act(async () => root.render(React.createElement(TemporaryTrackingLogin, { loginFailed, searching: true, revision: String(loginFailed) })))
   }
   async function submit(value: string) {
     const field = find('temporary-login-password') as HTMLInputElement
@@ -38,6 +49,8 @@ describe('temporary tracking password panel [DON-221]', () => {
     act(() => root.unmount())
     host.remove()
     Reflect.deleteProperty(window, 'sartrackerElectron')
+    useMissionStore.setState(useMissionStore.getInitialState())
+    useTrackingStore.setState(useTrackingStore.getInitialState())
   })
 
   it('stays out of the way while the login works', async () => {
@@ -103,5 +116,99 @@ describe('temporary tracking password panel [DON-221]', () => {
     await show(true)
     await submit('synthetic-temporary')
     expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/could not reconnect.*press reconnect/iu)
+  })
+
+  describe('in the Tracking panel', () => {
+    const phase = (value: 'active' | 'idle') => act(async () => useMissionStore.setState({ phase: value }))
+    const status = (value: TrackingConnectionStatus) => act(async () => useTrackingStore.setState({ status: value }))
+    const click = (id: string) => act(async () => find(id)!.click())
+    /** The real panel, whose headline offers Reconnect. */
+    async function openPanel() {
+      await act(async () => root.render(React.createElement(TrackingDetails, {
+        headline: { condition: 'lost', tone: 'alert', text: 'Lost', problems: [], detail: '', issues: [] }, onClose: () => undefined,
+      })))
+      await vi.waitFor(() => expect(request).toHaveBeenCalled())
+      await act(async () => undefined)
+    }
+
+    it('keeps saying a temporary password is in use after the search finishes, without offering the form', async () => {
+      active = true
+      await phase('active')
+      await status(REFUSED)
+      await openPanel()
+      await vi.waitFor(() => expect(find('temporary-login')).not.toBeNull())
+      await phase('idle')
+      expect(find('temporary-login-active')?.textContent).toMatch(/until SAR Tracker closes/iu)
+      expect(find('temporary-login')).toBeNull()
+      await status(ONLINE)
+      expect(find('temporary-login-active')).not.toBeNull()
+    })
+
+    it('says so when the panel is first opened after the search', async () => {
+      active = true
+      await status(ONLINE)
+      await openPanel()
+      expect(find('temporary-login-active')).not.toBeNull()
+      expect(find('temporary-login')).toBeNull()
+    })
+
+    it('never offers the form outside a search, even when the login fails', async () => {
+      await status(REFUSED)
+      await openPanel()
+      expect(find('temporary-login')).toBeNull()
+      expect(find('temporary-login-active')).toBeNull()
+    })
+
+    it('does not carry an old answer into the next search', async () => {
+      await phase('active')
+      await status(REFUSED)
+      await openPanel()
+      await submit('synthetic-wrong')
+      expect(host.textContent).toMatch(/refused that password/iu)
+      await phase('idle')
+      expect(host.textContent).not.toMatch(/refused that password/iu)
+      await phase('active')
+      expect(find('temporary-login')).not.toBeNull()
+      expect(host.textContent).not.toMatch(/refused that password/iu)
+    })
+
+    it.each<[string, () => Promise<void>]>([
+      ['the saved login cannot be read', async () => useTrackingStore.setState({ status: UNREADABLE })],
+      ['Reconnect then fails', async () => { throw new Error('synthetic failure') }],
+    ])('stops saying one is in use once Reconnect has dropped it, when %s', async (_label, outcome) => {
+      active = true
+      await phase('active')
+      await status(REFUSED)
+      await openPanel()
+      expect(find('temporary-login-active')).not.toBeNull()
+      reloadSettings.mockImplementation(async () => {
+        active = false
+        await outcome()
+      })
+      await click('ws-reconnect')
+      expect(reloadSettings).toHaveBeenCalledWith({ forceConnect: true })
+      expect(find('temporary-login-active')).toBeNull()
+      expect(find('temporary-login')).not.toBeNull()
+    })
+
+    it('does not check again for a routine update that changes nothing', async () => {
+      active = true
+      await phase('active')
+      await status(ONLINE)
+      await openPanel()
+      const before = request.mock.calls.length
+      await status({ ...ONLINE, lastSuccessAt: '2027-01-01T00:00:00.000Z' })
+      expect(request.mock.calls.length).toBe(before)
+    })
+
+    it('says so rather than silently dropping the notice when it can no longer check', async () => {
+      active = true
+      await status(ONLINE)
+      await openPanel()
+      request.mockRejectedValue(new Error('synthetic failure'))
+      await act(async () => { window.dispatchEvent(new Event('sartracker:settings-updated')) })
+      expect(find('temporary-login-active')).toBeNull()
+      expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/could not check/iu)
+    })
   })
 })

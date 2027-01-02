@@ -95,7 +95,7 @@ function createSettingsAccessStore({ userDataPath, now = () => new Date() }) {
         if (written.state !== 'ok' || written.seal !== sealOf(record)) throw error
         return { committed: true, healthy: false }
       }
-      return { committed: true, healthy: await publishCopies(record, [{ state: 'ok', seal: sealOf(record) }]) }
+      return { committed: true, healthy: await publishCopies(record, [{ state: 'ok', seal: sealOf(record) }, undefined, found.entries?.[2]]) }
     })
   }
 

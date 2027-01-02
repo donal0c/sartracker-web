@@ -260,6 +260,7 @@ export function TrackingDetails(props: { readonly headline: TrackingHeadline; re
   const lastSuccessAt = useLastConfirmedAt()
   const [reconnecting, setReconnecting] = useState(false)
   const [reconnectError, setReconnectError] = useState<string | null>(null)
+  const [reconnects, setReconnects] = useState(0)
   // A map or record alarm while tracking is not online must not say positions are arriving [DON-375].
   const advice = headline.feedNotLive === true && (headline.condition === 'map' || headline.condition === 'record')
     ? FEED_NOT_LIVE_ADVICE[headline.condition]
@@ -284,6 +285,8 @@ export function TrackingDetails(props: { readonly headline: TrackingHeadline; re
   const searching = useMissionStore((state) => state.phase === 'active' || state.phase === 'paused')
   const loginFailed = useTrackingStore((state) => state.status.mode !== 'online' && state.status.warningCodes?.some(
     (code) => code === 'auth_failed' || code === 'tracking_credentials_unreadable') === true)
+  // Reconnecting can end a temporary password without changing loginFailed, or any status at all if it fails.
+  const connection = useTrackingStore((state) => [state.status.mode, ...(state.status.warningCodes ?? [])].join())
 
   return (
     <section className="ws-panel-section" data-testid="ws-tracking-panel" ref={sectionRef} tabIndex={-1}>
@@ -308,7 +311,10 @@ export function TrackingDetails(props: { readonly headline: TrackingHeadline; re
             setReconnectError(null)
             controller.reloadSettings({ forceConnect: true })
               .catch((error: unknown) => setReconnectError(error instanceof Error ? error.message : 'Could not reconnect.'))
-              .finally(() => setReconnecting(false))
+              .finally(() => {
+                setReconnecting(false)
+                setReconnects((count) => count + 1)
+              })
           }}
           type="button"
         >
@@ -323,9 +329,9 @@ export function TrackingDetails(props: { readonly headline: TrackingHeadline; re
           Open Settings: Tracking sources
         </button> : null}
         {reconnectError === null ? null : <p className="sar-inline-alert p-2 text-sm" role="alert">{reconnectError}</p>}
-        {searching && window.sartrackerElectron?.temporaryTrackingLogin ? (
+        {window.sartrackerElectron?.temporaryTrackingLogin ? (
           <LazyScreenBoundary screen="Temporary tracking password">
-            <TemporaryTrackingLogin loginFailed={loginFailed} />
+            <TemporaryTrackingLogin loginFailed={loginFailed} revision={`${connection}:${reconnects}`} searching={searching} />
           </LazyScreenBoundary>
         ) : null}
         <SimplifiedTrackingStatusPanel />

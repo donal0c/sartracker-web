@@ -293,6 +293,21 @@ describe('local settings protection [DON-219, DON-221]', () => {
   })
 
   describe('damage and loss', () => {
+    it('keeps a marker damaged during recovery instead of writing over it', async () => {
+      const code = await setUp(open(), sender())
+      const access = open()
+      const window = sender()
+      const begun = await access.request(window, { action: 'beginRecovery', recoveryCode: code, passphrase: SECOND })
+      await writeFile(file(FILES[2]), '{"version":')
+      expect(await access.request(window, { action: 'confirm', ticket: begun.ticket, recoveryCode: begun.recoveryCode }))
+        .toMatchObject({ code: 'done', copyWarning: false })
+      const kept = (await readdir(directory)).filter(entry => entry.startsWith(`${FILES[2]}.damaged-`))
+      expect(kept).toHaveLength(1)
+      expect(await readFile(file(kept[0]!), 'utf8')).toBe('{"version":')
+      expect(await unlock(open(), sender(), SECOND)).toMatchObject({ code: 'done', copyWarning: false })
+      expect((await unlock(open(), sender(), FIRST)).code).not.toBe('done')
+    })
+
     it.each([FILES[0], FILES[1]])('repairs %s from the good copy and keeps the damaged one', async (name) => {
       await setUp(open(), sender())
       await writeFile(file(name), '{"version":')

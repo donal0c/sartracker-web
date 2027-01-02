@@ -14,16 +14,22 @@ const MESSAGES: Record<Exclude<TemporaryLoginReply['code'], 'active' | 'none'>, 
   changed: 'The saved login or the search changed during the check. Try again.',
 }
 
+type LoginState = 'checking' | 'active' | 'none' | 'unavailable' | 'failed'
+
 /**
  * Lets anyone keep tracking when the server refuses the saved login during a
  * search. The desktop app holds the password and decides; this only asks for
- * it and says while one is in use [DON-221].
+ * it, and says while one is in use, which can outlast the search [DON-221].
+ *
+ * @param props.revision changes whenever the desktop app may have dropped the
+ *   password, so what is shown is checked again
  */
-export function TemporaryTrackingLogin({ loginFailed }: { readonly loginFailed: boolean }) {
-  const [login, setLogin] = useState<'checking' | 'active' | 'none' | 'unavailable' | 'failed'>('checking')
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
-  const input = useRef<HTMLInputElement>(null)
+export function TemporaryTrackingLogin({ searching, loginFailed, revision }: {
+  readonly searching: boolean
+  readonly loginFailed: boolean
+  readonly revision: string
+}) {
+  const [login, setLogin] = useState<LoginState>('checking')
   /** Counts checks, so a slow answer never replaces a newer one. */
   const latest = useRef(0)
 
@@ -40,7 +46,41 @@ export function TemporaryTrackingLogin({ loginFailed }: { readonly loginFailed: 
       latest.current += 1
       window.removeEventListener('sartracker:settings-updated', check)
     }
-  }, [loginFailed])
+  }, [revision])
+
+  return (
+    <>
+      {login === 'active' ? (
+        <p className="sar-inline-alert my-2 p-2 text-sm" data-testid="temporary-login-active" role="status">
+          Using a temporary tracking password until SAR Tracker closes. Ask your team lead to save the new password in Settings.
+        </p>
+      ) : null}
+      {login === 'failed' ? (
+        <p className="sar-inline-alert p-2 text-sm" role="alert">
+          SAR Tracker could not check the saved tracking login. Close this Tracking panel and open it again.
+        </p>
+      ) : null}
+      {searching ? (
+        <TemporaryLoginEntry
+          offered={loginFailed && (login === 'active' || login === 'none')}
+          onLogin={(next) => {
+            latest.current += 1
+            setLogin(next)
+          }}
+        />
+      ) : null}
+    </>
+  )
+}
+
+/** The form and its last answer. It exists only during a search, so no answer carries over to the next one. */
+function TemporaryLoginEntry({ offered, onLogin }: {
+  readonly offered: boolean
+  readonly onLogin: (login: LoginState) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const input = useRef<HTMLInputElement>(null)
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -54,14 +94,10 @@ export function TemporaryTrackingLogin({ loginFailed }: { readonly loginFailed: 
       const { code } = await request({ password })
       if (code !== 'active' && code !== 'savedWorks') {
         setMessage(code === 'none' ? MESSAGES.changed : MESSAGES[code])
-        if (code === 'unavailable') {
-          latest.current += 1
-          setLogin(code)
-        }
+        if (code === 'unavailable') onLogin(code)
         return
       }
-      latest.current += 1
-      setLogin(code === 'active' ? code : 'none')
+      onLogin(code === 'active' ? code : 'none')
       try {
         await getAppRuntimeController()?.reloadSettings({ forceConnect: true })
         if (code === 'savedWorks') setMessage(MESSAGES.savedWorks)
@@ -77,12 +113,7 @@ export function TemporaryTrackingLogin({ loginFailed }: { readonly loginFailed: 
 
   return (
     <>
-      {login === 'active' ? (
-        <p className="sar-inline-alert my-2 p-2 text-sm" data-testid="temporary-login-active" role="status">
-          Using a temporary tracking password until SAR Tracker closes. Ask your team lead to save the new password in Settings.
-        </p>
-      ) : null}
-      {loginFailed && (login === 'active' || login === 'none') ? (
+      {offered ? (
         <form className="my-2 space-y-2" data-testid="temporary-login" onSubmit={(event) => void submit(event)}>
           <label className="block text-sm">
             <strong className="block">Temporary tracking password</strong>
@@ -94,11 +125,6 @@ export function TemporaryTrackingLogin({ loginFailed }: { readonly loginFailed: 
             {busy ? 'Checking…' : 'Use until SAR Tracker closes'}
           </button>
         </form>
-      ) : null}
-      {loginFailed && login === 'failed' ? (
-        <p className="sar-inline-alert p-2 text-sm" role="alert">
-          SAR Tracker could not check the saved tracking login. Close this Tracking panel and open it again.
-        </p>
       ) : null}
       {message === null ? null : <p className="sar-inline-alert p-2 text-sm" role="alert">{message}</p>}
     </>

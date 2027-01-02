@@ -94,6 +94,15 @@ test('offers a temporary password in the Tracking panel when the login fails mid
   await expect(page.getByTestId('temporary-login-active')).toBeVisible()
   expect(await page.content()).not.toContain('synthetic-temporary')
   await page.screenshot({ path: info.outputPath('temporary-active.png') })
+  // The password outlasts the search, so the panel must keep saying so.
+  await openMissionPanel(page)
+  await page.getByTestId('mission-finish-btn').click()
+  await page.getByTestId('mission-finish-dialog').getByRole('button', { name: 'Confirm Finish' }).click()
+  await expect(page.getByTestId('ws-mission-phase')).not.toContainText('Running')
+  await page.getByTestId('ws-tracking-headline').click()
+  await expect(page.getByTestId('temporary-login-active')).toBeInViewport({ ratio: 1 })
+  await expect(field).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('temporary-after-search.png') })
 })
 
 test('sets up protection only after the recovery code is typed back [DON-219]', async ({ page }, info) => {
