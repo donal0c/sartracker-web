@@ -9,6 +9,9 @@ describe('GPX area folder suggestion [DON-536]', () => {
     ['either case, real spelling kept', '/tracks/sa1_eoc.GPX', ['Sa1.reeks Árd'], 'Sa1.reeks Árd'],
     ['file in an unrelated folder', '/tracks/SA2-Lake/SA1-eoc.gpx', ['SA1-Reeks', 'SA2-Lake'], 'SA1-Reeks'],
     ['matching name above the watched root', '/SA1/tracks/SA1-eoc.gpx', ['SA1-Reeks'], 'SA1-Reeks', '/SA1/tracks'],
+    ['matching name above a watched root with a trailing separator', '/SA1/tracks/SA1-eoc.gpx', ['SA1-Reeks'], 'SA1-Reeks', '/SA1/tracks/'],
+    ['matching name above a Windows root', 'C:\\SA1\\tracks\\SA1-eoc.gpx', ['SA1-Reeks'], 'SA1-Reeks', 'C:\\SA1\\tracks\\'],
+    ['watched root for another area', '/SA10/SA1-eoc.gpx', ['SA1-Reeks'], 'SA1-Reeks', '/SA10'],
     ['Windows path', 'C:\\tracks\\SA1-eoc.gpx', ['SA1-Reeks'], 'SA1-Reeks', 'C:\\tracks'],
   ])('suggests the only match: %s', (_, source, folders, expected, root = '/tracks') => {
     expect(suggestedAreaFolder(source, root, folders)).toBe(expected)
@@ -31,5 +34,16 @@ describe('GPX area folder suggestion [DON-536]', () => {
     ['no folders', '/tracks/SA1-eoc.gpx', []],
   ])('makes no suggestion: %s', (_, source, folders) => {
     expect(suggestedAreaFolder(source, '/tracks', folders)).toBeUndefined()
+  })
+
+  it.each([
+    ['plain', '/SA1', '/SA1/SA1-eoc.gpx'],
+    ['descriptive, other case', '/tracks/sa1-Lake', '/tracks/sa1-Lake/SA1-eoc.gpx'],
+    ['trailing separator', '/tracks/SA1/', '/tracks/SA1/SA1-eoc.gpx'],
+    ['Windows', 'C:\\tracks\\SA1', 'C:\\tracks\\SA1\\SA1-eoc.gpx'],
+    ['Windows trailing separator', 'C:\\SA1\\', 'C:\\SA1\\SA1-eoc.gpx'],
+    ['file in an unrelated subfolder', '/tracks/SA1', '/tracks/SA1/Day 2/SA1-eoc.gpx'],
+  ])('makes no suggestion when the watched root already matches: %s', (_, root, source) => {
+    expect(suggestedAreaFolder(source, root, ['SA1-Reeks'])).toBeUndefined()
   })
 })

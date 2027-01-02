@@ -22,7 +22,8 @@ export function suggestedAreaFolder(source: string, root: string, folders: reado
   const area = areaToken(folderName(source))
   if (!area) return undefined
   const parents = source.slice(folderPrefix(root).length).split(root.startsWith('/') ? '/' : '\\').slice(0, -1)
-  if (parents.some(name => areaToken(name) === area)) return undefined
+  // The watched folder can itself be the area. Folders above it are unrelated.
+  if ([folderName(root), ...parents].some(name => areaToken(name) === area)) return undefined
   const matches = folders.filter(name => areaToken(name) === area)
   return matches.length === 1 ? matches[0] : undefined
 }

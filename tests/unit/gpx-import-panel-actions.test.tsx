@@ -97,15 +97,16 @@ describe('GPX operator action results [DON-274]', () => {
     { title: 'refuses plain and descriptive matches', file: '/tracks/SA1-eoc.gpx', names: ['SA1', 'SA1-Reeks'] },
     { title: 'counts the folder already holding the file', file: '/tracks/SA1-Reeks/SA1-eoc.gpx', names: ['SA1', 'SA1-Reeks'] },
     { title: 'refuses a partial folder list', file: '/tracks/SA1-eoc.gpx', names: ['SA1'], incomplete: true },
-  ])('$title and keeps manual choice, preview and confirmation [DON-536]', async ({ file, names, incomplete = false, offer }) => {
+    { title: 'refuses when the watched folder already matches', watched: '/tracks/SA1', file: '/tracks/SA1/SA1-eoc.gpx', names: ['SA1-Reeks'] },
+  ])('$title and keeps manual choice, preview and confirmation [DON-536]', async ({ file, names, incomplete = false, offer, watched = '/tracks' }) => {
     useMissionStore.setState({ currentMission: { id: 'mission-a', name: 'Search', status: 'active' } as never })
-    useGpxStore.setState({ controller: { refreshMission: vi.fn() } as unknown as GpxRuntimeController, areaRoot: '/tracks', gpxSources: {
+    useGpxStore.setState({ controller: { refreshMission: vi.fn() } as unknown as GpxRuntimeController, watchedDirectories: [watched], areaRoot: watched, gpxSources: {
       a: { canonicalPath: file, paths: [file], missingPaths: [], retired: false, revision: 3, displayName: 'Team', outingId: null } } })
     source.areaFolders.list.mockResolvedValue({ names, incomplete })
-    source.areaFolders.move.mockResolvedValue({ token: 'challenge', target: '/tracks/' + names[0] + '/SA1-eoc.gpx' })
+    source.areaFolders.move.mockResolvedValue({ token: 'challenge', target: watched + '/' + names[0] + '/SA1-eoc.gpx' })
     act(() => root.render(createElement(GpxImportPanel)))
     await click('gpx-area-open')
-    await selectAreaRoot('/tracks')
+    await selectAreaRoot(watched)
     await click('gpx-area-list')
     const choose = (id: string, value: string) => act(async () => {
       const select = host.querySelector('[data-testid="' + id + '"]') as HTMLSelectElement
@@ -123,7 +124,7 @@ describe('GPX operator action results [DON-274]', () => {
     expect(source.areaFolders.move).not.toHaveBeenCalled()
     await click('gpx-move-preview')
     expect(source.areaFolders.move).toHaveBeenCalledExactlyOnceWith({ action: 'preview', missionId: 'mission-a',
-      root: '/tracks', source: file, folder: names[0], id: 'a', revision: 3 })
+      root: watched, source: file, folder: names[0], id: 'a', revision: 3 })
     await click('gpx-move-confirm')
     expect(source.areaFolders.move).toHaveBeenLastCalledWith({ action: 'confirm', missionId: 'mission-a', token: 'challenge' })
     act(() => useGpxStore.setState({ gpxSources: {}, areaRoot: null }))
