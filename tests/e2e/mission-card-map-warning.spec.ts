@@ -5,10 +5,18 @@ import { openMissionPanel, openWorkspacePanel } from './helpers/workspace-panels
 const PASSPHRASE = 'Synthetic!Archive123'
 const REASON = 'Runtime failure recorded in the incident log at 22:14.'
 
+type TileRequests = { refused: number, readonly answered: string[] }
+const tileRequests = new WeakMap<Page, TileRequests>()
+
+// CI runs with --fail-on-flaky-tests, so a retry can never turn a failure into a pass; it only repeats the wait.
+test.describe.configure({ retries: 0 })
+test.use({ screenshot: 'only-on-failure' })
+
 /**
  * With no map tiles the map warning used to be drawn over the card shown after
  * Finish, and took the clicks meant for Archive & Lock. Every click here is a
- * real one. Tiles are refused inside the test, so it never depends on a network.
+ * real one. Every tile is refused inside the test, including those the app's service
+ * worker asks for, so the warning shows the same with and without an internet connection.
  * 1180x760 is the main window's minimum size; zoomed, that window lays out in
  * fewer CSS pixels (its content is 732px high below a 28px title bar).
  */
@@ -25,8 +33,7 @@ for (const { name, viewport, deviceScaleFactor } of LAYOUTS) {
     test.use({ viewport, deviceScaleFactor })
 
     test.beforeEach(async ({ page, baseURL }) => {
-      const appOrigin = new URL(baseURL!).origin
-      await page.route((url) => /^https?:$/u.test(url.protocol) && url.origin !== appOrigin, (route) => route.abort())
+      await refuseTiles(page, new URL(baseURL!).origin)
       // Only the browser harness has this banner. Zoomed, it would take 36 to 53px of height that the desktop app keeps.
       if (deviceScaleFactor > 1) await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
         const style = document.createElement('style')
@@ -34,62 +41,16 @@ for (const { name, viewport, deviceScaleFactor } of LAYOUTS) {
         document.head.append(style)
       }))
       await page.goto('/?missionHarness=1')
-      await page.waitForSelector('canvas', { timeout: 15_000 })
+      await expectTilesRefused(page)
     })
 
-    test('archives a mission with a known evidence gap', async ({ page }) => {
-      await setAdminRoster(page, ['Ops Lead'])
-      await finishMissionWithEvidenceGap(page, 'Known Evidence Gap')
+    // Starts with no saved admin, so it passes through every state of the acknowledgement.
+    test('keeps every warning, reading and control whole from Finish to an archived evidence gap', async ({ page }) => {
+      await finishMissionWithEvidenceGap(page, 'Stacked Warnings')
       await expectWarningBesideCard(page, 'card alone')
-
       // Tracking narrows the map, which moves the warning towards the card.
       await openWorkspacePanel(page, 'tracking')
       await expectWarningBesideCard(page, 'Tracking open')
-      await page.screenshot({ path: test.info().outputPath('tracking-open.png') })
-
-      await clickWholeButton(page, 'mission-finalize-btn')
-      await submitArchiveCustody(page)
-      const dialog = page.getByTestId('mission-evidence-loss-dialog')
-      await page.getByTestId('mission-evidence-loss-admin').selectOption('Ops Lead')
-      await page.getByTestId('mission-evidence-loss-reason').fill(REASON)
-      await expectWarningBesideCard(page, 'acknowledgement open')
-      await clickWholeButton(page, 'mission-evidence-loss-confirm')
-      await expect(dialog).toBeHidden()
-
-      await clickWholeButton(page, 'mission-finalize-btn')
-      await submitArchiveCustody(page)
-      await expect(page.getByTestId('mission-governance-card')).toContainText('finalized')
-      await expectWarningBesideCard(page, 'archived')
-    })
-
-    test('keeps the gap locked with an empty admin roster until an admin is saved and acknowledges it', async ({ page }) => {
-      await finishMissionWithEvidenceGap(page, 'Empty Roster Gap')
-      await openWorkspacePanel(page, 'tracking')
-      await expectWarningBesideCard(page, 'Tracking open')
-
-      await clickWholeButton(page, 'mission-finalize-btn')
-      await submitArchiveCustody(page)
-      const dialog = page.getByTestId('mission-evidence-loss-dialog')
-      await expect(dialog.getByTestId('admin-roster-empty-notice')).toBeVisible()
-      await page.getByTestId('mission-evidence-loss-reason').fill(REASON)
-      await expect(page.getByTestId('mission-evidence-loss-confirm')).toBeDisabled()
-      await expectWarningBesideCard(page, 'empty roster')
-
-      await dialog.getByTestId('admin-roster-open-settings').click()
-      await page.getByTestId('settings-admin-roster').fill('Ops Lead')
-      await page.getByTestId('settings-save').click()
-      await expect(page.getByTestId('mission-evidence-loss-admin')).toHaveValue('Ops Lead')
-      await clickWholeButton(page, 'mission-evidence-loss-confirm')
-      await expect(dialog).toBeHidden()
-
-      await clickWholeButton(page, 'mission-finalize-btn')
-      await submitArchiveCustody(page)
-      await expect(page.getByTestId('mission-governance-card')).toContainText('finalized')
-    })
-
-    test('keeps every warning, coordinate, scale and control whole with Tracking open', async ({ page }) => {
-      await finishMissionWithEvidenceGap(page, 'Stacked Warnings')
-      await openWorkspacePanel(page, 'tracking')
       await showLongestCoordinates(page)
       await expectNothingCovered(page, 'one warning')
       await showGpxNotice(page)
@@ -117,6 +78,48 @@ for (const { name, viewport, deviceScaleFactor } of LAYOUTS) {
       await clickWholeButton(page, 'mission-finalize-btn')
       await expect(page.getByTestId('mission-archive-custody-dialog')).toBeVisible()
       await expectNothingCovered(page, 'archive dialog open')
+      await submitArchiveCustody(page)
+
+      // The gap stays locked until an admin is saved and acknowledges it.
+      const dialog = page.getByTestId('mission-evidence-loss-dialog')
+      await expect(dialog.getByTestId('admin-roster-empty-notice')).toBeVisible()
+      await page.getByTestId('mission-evidence-loss-reason').fill(REASON)
+      await expect(page.getByTestId('mission-evidence-loss-confirm')).toBeDisabled()
+      await expectNothingCovered(page, 'empty roster')
+      await dialog.getByTestId('admin-roster-open-settings').click()
+      await page.getByTestId('settings-admin-roster').fill('Ops Lead')
+      await page.getByTestId('settings-save').click()
+      await expect(page.getByTestId('mission-evidence-loss-admin')).toHaveValue('Ops Lead')
+      await clickWholeButton(page, 'mission-evidence-loss-confirm')
+      await expect(dialog).toBeHidden()
+
+      await clickWholeButton(page, 'mission-finalize-btn')
+      await submitArchiveCustody(page)
+      await expect(page.getByTestId('mission-governance-card')).toContainText('finalized')
+      await expectNothingCovered(page, 'archived')
+    })
+
+    // The admin list already filled, with the one warning of the original report: once beside the card, once in it.
+    if (viewport.width === 1180 || viewport.width === 787) test('archives a mission with a known evidence gap', async ({ page }) => {
+      await setAdminRoster(page, ['Ops Lead'])
+      await finishMissionWithEvidenceGap(page, 'Known Evidence Gap')
+      await openWorkspacePanel(page, 'tracking')
+      await expectWarningBesideCard(page, 'Tracking open')
+      await page.screenshot({ path: test.info().outputPath('tracking-open.png') })
+
+      await clickWholeButton(page, 'mission-finalize-btn')
+      await submitArchiveCustody(page)
+      const dialog = page.getByTestId('mission-evidence-loss-dialog')
+      await page.getByTestId('mission-evidence-loss-admin').selectOption('Ops Lead')
+      await page.getByTestId('mission-evidence-loss-reason').fill(REASON)
+      await expectWarningBesideCard(page, 'acknowledgement open')
+      await clickWholeButton(page, 'mission-evidence-loss-confirm')
+      await expect(dialog).toBeHidden()
+
+      await clickWholeButton(page, 'mission-finalize-btn')
+      await submitArchiveCustody(page)
+      await expect(page.getByTestId('mission-governance-card')).toContainText('finalized')
+      await expectWarningBesideCard(page, 'archived')
     })
 
     // After Finish no tracking runs, so the alarm shares the map with this card only while a mission waits for Resume.
@@ -126,7 +129,7 @@ for (const { name, viewport, deviceScaleFactor } of LAYOUTS) {
       await page.getByTestId('mission-start-btn').click()
       await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
       await page.reload()
-      await page.waitForSelector('canvas', { timeout: 15_000 })
+      await expectTilesRefused(page)
       await expect(page.getByTestId('start-screen-resume')).toBeVisible()
       await loseTracking(page)
       await openWorkspacePanel(page, 'tracking')
@@ -153,19 +156,14 @@ for (const { name, viewport, deviceScaleFactor } of LAYOUTS) {
       await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
     })
 
-    test('keeps them whole with the card alone', async ({ page }) => {
+    test('keeps them whole on the start card, and measures them where they are after it is closed and reopened by keyboard', async ({ page }) => {
       await openMissionPanel(page)
       await showLongestCoordinates(page)
       await showGpxNotice(page)
       await expectWarningBesideCard(page, 'start card')
       await expectNothingCovered(page, 'start card')
-    })
-
-    test('measures the warnings where they are after the card is closed and reopened by keyboard', async ({ page }) => {
-      await openMissionPanel(page)
-      await showGpxNotice(page)
       await raiseOverlayWarnings(page)
-      await expectWarningBesideCard(page, 'start card')
+      await expectWarningBesideCard(page, 'start card, stacked')
       await settleMap(page)
 
       // No pointer moves from here on: a pointer over the map renders it again and would hide a missed measurement.
@@ -173,6 +171,7 @@ for (const { name, viewport, deviceScaleFactor } of LAYOUTS) {
         await page.getByTestId('ws-mission-close').press('Enter')
         await expect(page.getByTestId('ws-mission-host')).toBeHidden()
         await expectWarningHeightsPublished(page, `${round} close`)
+        await expect.poll(() => warningGapFromMapEdge(page), { message: `${round} close: the warning is back at its usual place` }).toBe(12)
         for (const menu of ['drawing-toolbar', 'basemap-switcher'] as const) {
           const toggle = page.getByTestId(menu).locator('button[aria-expanded]').first()
           await toggle.press('Enter')
@@ -187,17 +186,41 @@ for (const { name, viewport, deviceScaleFactor } of LAYOUTS) {
         await expectWarningHeightsPublished(page, `${round} reopen`)
       }
     })
+  })
+}
 
-    test('puts the warning back at its usual place once the card is closed', async ({ page }) => {
-      await openMissionPanel(page)
-      await expectWarningBesideCard(page, 'start card')
-      await page.getByTestId('ws-mission-close').click()
-      await expect(page.getByTestId('ws-mission-host')).toBeHidden()
-      await expect.poll(() => page.evaluate(() => {
-        const map = document.querySelector('.ws-map-area')!.getBoundingClientRect()
-        return Math.round(map.right - document.querySelector('[data-testid="map-degraded-alert"]')!.getBoundingClientRect().right)
-      })).toBe(12)
-    })
+/**
+ * Refuses every request that leaves the app. Routed on the context, because the app's service worker fetches
+ * tiles itself and a page route never sees those: with an internet connection they loaded and no warning showed.
+ */
+async function refuseTiles(page: Page, appOrigin: string): Promise<void> {
+  const outside = (url: URL) => /^https?:$/u.test(url.protocol) && url.origin !== appOrigin
+  const requests: TileRequests = { refused: 0, answered: [] }
+  tileRequests.set(page, requests)
+  page.context().on('response', (response) => { if (outside(new URL(response.url()))) requests.answered.push(response.url()) })
+  await page.context().route(outside, (route) => {
+    requests.refused += 1
+    return route.abort()
+  })
+}
+
+/**
+ * After a load: the map has finished, no tile got through, and the warning is up. Checked here, before any
+ * scenario starts, so that a fixture that does not work says so at once instead of as a missing warning later.
+ */
+async function expectTilesRefused(page: Page): Promise<void> {
+  await page.waitForFunction(() => window.__SARTRACKER_MAP__?.loaded(), undefined, { timeout: 15_000 })
+  const requests = tileRequests.get(page)!
+  expect(requests.answered, 'fixture: tiles from outside the app were answered, so the map is not degraded').toEqual([])
+  expect(requests.refused, 'fixture: the map asked for no tiles, so there is nothing to warn about').toBeGreaterThan(0)
+  await expect(page.getByTestId('map-health-degraded'), 'fixture: every tile was refused but no warning is shown').toContainText('Some tiles failed to load')
+}
+
+/** Room between the warnings over the map and the map's right edge. */
+function warningGapFromMapEdge(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const map = document.querySelector('.ws-map-area')!.getBoundingClientRect()
+    return Math.round(map.right - document.querySelector('[data-testid="map-degraded-alert"]')!.getBoundingClientRect().right)
   })
 }
 
@@ -206,7 +229,7 @@ async function setAdminRoster(page: Page, adminRoster: readonly string[]): Promi
     window.localStorage.setItem('sartracker:browser-settings', JSON.stringify({ missionDefaults: { adminRoster: roster } }))
   }, adminRoster)
   await page.reload()
-  await page.waitForSelector('canvas', { timeout: 15_000 })
+  await expectTilesRefused(page)
 }
 
 async function finishMissionWithEvidenceGap(page: Page, name: string): Promise<void> {
@@ -222,7 +245,7 @@ async function finishMissionWithEvidenceGap(page: Page, name: string): Promise<v
   await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'idle')
   await page.evaluate((id) => window.__SARTRACKER_BROWSER_HARNESS__?.injectEvidenceLoss(id), missionId!)
   await page.reload()
-  await page.waitForSelector('canvas', { timeout: 15_000 })
+  await expectTilesRefused(page)
   await openMissionPanel(page)
 }
 
@@ -239,9 +262,14 @@ async function raiseOverlayWarnings(page: Page): Promise<void> {
   })
 }
 
-/** Waits until no map work is left that could render the warnings again by itself. */
+/** Waits for the map to draw and go idle, so no map work is left that could render the warnings again by itself. */
 async function settleMap(page: Page): Promise<void> {
-  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 1_000)))
+  await page.evaluate(async () => {
+    const map = window.__SARTRACKER_MAP__!
+    const idle = map.once('idle')
+    map.triggerRepaint()
+    await idle
+  })
 }
 
 /** The map reserves exactly the height of the warnings it holds now, and nothing for those the card holds. */
