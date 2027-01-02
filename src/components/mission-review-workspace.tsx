@@ -63,6 +63,10 @@ const MissionArchiveVerificationDialog = lazy(async () => ({
     .MissionArchiveVerificationDialog,
 }))
 
+const ReviewBreadcrumbRemovals = lazy(async () => ({
+  default: (await import('./review-breadcrumb-removals')).ReviewBreadcrumbRemovals,
+}))
+
 /**
  * Renders the mission review workspace for audit, marker review, and mission details.
  */
@@ -512,6 +516,16 @@ export function MissionReviewWorkspace() {
                         ) : null}
                       </div>
                     </section>
+                  ) : null}
+                  {activeTab === 'mission-details' && reviewSource === 'live' && correctionAuthorizationActive
+                    && !archiveReadOnlyBoundaryActive ? (
+                    <Suspense fallback={<p role="status">Loading breadcrumb corrections…</p>}>
+                      <ReviewBreadcrumbRemovals
+                        key={`breadcrumbs:${snapshot.mission.id}`}
+                        mission={snapshot.mission}
+                        onChanged={() => void controller?.refreshSelectedMission()}
+                      />
+                    </Suspense>
                   ) : null}
                   {activeTab === 'mission-details' ? (
                   <MissionDetailsTab

@@ -423,6 +423,7 @@
           <a href="#tracking">Tracking and devices</a>
           <a href="#person-grid">Find a person’s grid reference</a>
           <a href="#breadcrumbs">Dots, lines and gaps</a>
+          <a href="#remove-breadcrumbs">Remove breadcrumbs</a>
           <a href="#mission-history">Mission history coverage</a>
           <a href="#map">Map and grid references</a>
           <a href="#official-maps">Official and offline maps</a>
@@ -1015,6 +1016,33 @@
             <li><strong>Loading trails</strong> means the app is checking who took part and when outings started and ended. Live lines stay hidden until those checks finish. If you see <strong>Live trails unavailable</strong>, use Breadcrumb dots to check individual fixes without assuming a route between them.</li>
             <li><strong>Breadcrumb size</strong> changes line width and dot size for all devices.</li>
           </ul>
+
+          <h3 id="remove-breadcrumbs">Remove breadcrumbs from the map</h3>
+          <p>Use this when breadcrumbs should not be on the map, such as the drive to the site or a stray fix inside an area. It changes the map only. Every position stays in the mission record, and the team's current positions do not move. Nothing is ever removed automatically.</p>
+          <ol>
+            <li>Open <strong>Tracking</strong>. Beside <strong>Removed breadcrumbs</strong>, press <strong>Remove or put back</strong>.</li>
+            <li>Choose which breadcrumbs: <strong>Outside chosen search areas</strong>, <strong>Inside chosen search areas</strong>, <strong>Inside a shape I draw</strong>, or <strong>Ones I click on the map</strong>. Tick the areas, or click the map. Narrow the choice to certain people or times if you need to.</li>
+            <li>Press <strong>Preview</strong>. The breadcrumbs that would go turn red. Check the count, the people and the times. Nothing has changed yet.</li>
+            <li>Enter a reason and press <strong>Remove</strong>.</li>
+          </ol>
+          <ul>
+            <li>The line breaks where breadcrumbs were removed. The app never joins the two sides, because that would show a route nobody recorded.</li>
+            <li>Removal covers only the breadcrumbs in the preview. New ones still appear, even in the same place. Preview again to remove those.</li>
+            <li>Changing a search area later does not change what was removed.</li>
+            <li>Tracking always shows how many breadcrumbs are removed. A gap does not mean nobody went there. Tick <strong>Show removed breadcrumbs in grey</strong> to check them.</li>
+            <li>To undo, find the removal in the list and press <strong>Put back on the map</strong>. This still works after a restart. The audit log keeps both steps and the reason.</li>
+            <li><strong>Not removed</strong> means the save failed and the map is unchanged. Your choice and reason are kept. Press <strong>Remove</strong> again.</li>
+            <li><strong>This preview is out of date</strong> means other breadcrumbs were removed or put back since the preview, or the app restarted. Press <strong>Preview</strong> again.</li>
+            <li>If a chosen search area is redrawn or taken off the map after the preview, nothing is removed. Untick an area that has gone, check the rest, and press <strong>Preview</strong> again.</li>
+            <li>If the list of removed breadcrumbs cannot be read, live trail lines are hidden, because a line could run through breadcrumbs that were removed. Current positions stay on the map. Press <strong>Retry</strong> under <strong>Removed breadcrumbs</strong>. The lines also hide for a moment while the list loads.</li>
+            <li>After a restart, resume the mission before you remove or put back breadcrumbs.</li>
+            <li>A breadcrumb exactly on the edge of an area counts as inside it, including the edge of a hole. One click can choose several people if they share exactly the same spot; the preview names them.</li>
+            <li><strong>A saved removal is damaged</strong> means its breadcrumbs are back on the map. Put it back from the list, then remove them again.</li>
+            <li>The fallback map cannot take clicks. Use search areas there.</li>
+            <li>After a mission is finished, unlock it for correction first. The same controls then appear in <strong>Review</strong> under the mission details, with a small sketch instead of the live map.</li>
+            <li>This does not change imported GPX tracks.</li>
+          </ul>
+          <p><strong>In Replay</strong>, the map shows breadcrumbs as they were at the time you choose. It says how many had been removed by then, and how many were removed later. Tick the boxes to show the first or hide the second. Replay warns you if a removal record is damaged, or if the laptop clock was put back around a removal, because it then cannot be sure what the map showed.</p>
           <p>
             In <strong>People</strong>, use <strong>Location</strong> beside a name for the latest known position and <strong>Trail</strong> for that person's live line or dots. Each works independently. Use the <strong>Everyone</strong> row to change the whole team.
           </p>
@@ -1582,6 +1610,7 @@
             <li>Where dots overlap, zoom in or hide a category to inspect another point. If you move the map before the details appear, click the dot again.</li>
             <li>If Replay says the map is still updating, click again once the points settle. If details are unavailable, press <strong>Replay data known at this time</strong> again.</li>
             <li>Tick or untick the categories to focus. This only changes the Replay map.</li>
+            <li>Breadcrumbs that were removed from the map by the selected time are left out and counted. Ones removed later still show. See <a href="#remove-breadcrumbs">Remove breadcrumbs from the map</a>.</li>
             <li>If you close Review, or another mission opens, while Replay is still loading, SAR Tracker asks that Replay to stop. It may still be running for a while and may slow the next one. Press <strong>Replay data known at this time</strong> to run it again for the mission now shown. Changing tab does not cancel it.</li>
             <li>Press <strong>Return to Live / now</strong> to leave.</li>
           </ol>

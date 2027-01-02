@@ -107,7 +107,8 @@ export function startExactBreadcrumbDotRuntime(
               cursor: input.cursor,
               direction: input.direction,
               history: previous
-                ? { before: previous.before, count: previous.beforeCount, ...previous.resume } : {},
+                ? { before: previous.before, count: previous.beforeCount, ...previous.resume,
+                  ...(previous.removalRevision ? { removalRevision: previous.removalRevision } : {}) } : {},
             },
             requestId,
           )])

@@ -3,6 +3,7 @@ import { usePendingCuts, useSuspectFixes } from '../tracking/suspect-fixes'
 import { useParticipantStore } from '../participants/participant-store'
 import type { ParticipationScope } from '../participants/participation-scope'
 import { isMissionModelEnabled } from '../runtime/mission-model-flag'
+import { useBreadcrumbRemovalStatus } from '../breadcrumb-removals/breadcrumb-removal-runtime'
 import { useTrailBoundaryStatus } from '../map/use-trail-snapshot'
 import { useTrackingStore } from '../tracking/tracking-store'
 import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-store'
@@ -41,6 +42,17 @@ const LINES_FAILED = {
   advice: 'Use recorded dots to check individual fixes. Do not assume the path between them.',
 }
 
+const REMOVALS_LOADING = {
+  word: 'Loading trails',
+  issue: 'Live trail lines are hidden while the list of removed breadcrumbs loads.',
+  advice: 'Wait for the list to load. Current positions are still shown.',
+}
+const REMOVALS_FAILED = {
+  word: 'Live trails unavailable',
+  issue: 'Live trail lines are hidden because the list of removed breadcrumbs could not be read.',
+  advice: 'Open Tracking and press Retry under Removed breadcrumbs. Current positions are still shown.',
+}
+
 /** A shared server can report radios that never took part in this search. */
 export function hasSuspectTrail(
   rows: readonly { deviceId: string; time: number | null }[] | undefined,
@@ -56,6 +68,7 @@ export function hasSuspectTrail(
 export function useTrailDisplayProblem(missionId: string | null): TrailDisplayProblem | null {
   const dotsOnly = useTrackingStyleStore((state) => state.breadcrumbTrailMode === 'dots')
   const boundaries = useTrailBoundaryStatus(missionId)
+  const removals = useBreadcrumbRemovalStatus(missionId)
   const saved = useMissionStore(state => state.currentMission?.suspect_fixes)
   const live = useSuspectFixes(missionId)
   const pending = usePendingCuts(missionId)
@@ -75,5 +88,7 @@ export function useTrailDisplayProblem(missionId: string | null): TrailDisplayPr
   })
   if (dotsOnly || !missionId || !hasFixes) return dotProblem ?? warning
   if (boundaries === 'failed') return LINES_FAILED
-  return boundaries === 'loading' ? LINES_LOADING : warning
+  if (removals === 'failed') return REMOVALS_FAILED
+  if (boundaries === 'loading') return LINES_LOADING
+  return removals === 'loading' ? REMOVALS_LOADING : warning
 }

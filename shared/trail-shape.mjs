@@ -19,6 +19,8 @@ function importance(x, y, u, v, t, weight) {
  * Refine the time-continuous skeleton with a best-first Douglas–Peucker
  * split. Used only when the normal 25 m cells exceed the drawing budget.
  * Input is one validated, chronologically ordered device. Never move a fix.
+ * Points with a different `stretch` have a removed breadcrumb between them, so
+ * both ends are kept.
  */
 export function selectTrailShape(points, limit, gapMs) {
   const shape = selectIndices(points, limit, gapMs)
@@ -42,6 +44,32 @@ export function selectTrailShape(points, limit, gapMs) {
   return { ...shape, cuts }
 }
 
+/**
+ * Thins a person's line once some of their fixes are off the map, so that what
+ * is left is drawn right up to each removal. Both ends of every stretch between
+ * removals are kept, as is each fix that shares a removed moment. `removedAt`
+ * is in time order. Sets each point's `stretch`.
+ */
+export function thinAroundRemoved(points, removedAt, limit, gapMs) {
+  if (points.length <= limit) return { indices: points.map((_, index) => index), cuts: new Map(), geometryErrorBoundMetres: 0 }
+  let stretch = 0
+  let removal = 0
+  for (let index = 0; index < points.length; index++) {
+    if (index > 0) {
+      // The same rule by which the line itself breaks.
+      while (removal < removedAt.length && removedAt[removal] < points[index - 1].ms) removal++
+      if (removedAt[removal] <= points[index].ms) stretch++
+    }
+    points[index].stretch = stretch
+  }
+  const shape = selectTrailShape(points, limit, gapMs)
+  if (shape.indices.length <= limit) return shape
+  // Too many stretches to keep every end. The line still breaks at each
+  // removal. It only draws less of some stretches.
+  for (const point of points) point.stretch = 0
+  return selectTrailShape(points, limit, gapMs)
+}
+
 /** Choose the same bounded shape for live, cached and stored trails. */
 function selectIndices(points, limit, gapMs) {
   const excess = points.length - limit
@@ -52,8 +80,8 @@ function selectIndices(points, limit, gapMs) {
   const last = points.length - 1
   const indices = [0]
   for (let i = 1; i <= last; i++) {
-    const gap = points[i].ms - points[i - 1].ms > gapMs
-    if (points[i].ms - points[indices.at(-1)].ms > gapMs && indices.at(-1) !== i - 1) {
+    const gap = points[i].ms - points[i - 1].ms > gapMs || points[i].stretch !== points[i - 1].stretch
+    if ((gap || points[i].ms - points[indices.at(-1)].ms > gapMs) && indices.at(-1) !== i - 1) {
       indices.push(i - 1)
     }
     if (gap || i === last) indices.push(i)
@@ -145,7 +173,7 @@ function trimSmallPoll(points, excess, gapMs) {
   for (let i = 1; i < points.length - 1; i++) {
     const a = points[i - 1]
     const b = points[i + 1]
-    if (b.ms - a.ms > gapMs) continue
+    if (b.ms - a.ms > gapMs || a.stretch !== b.stretch) continue
     const scale = Math.cos(a.lat * Math.PI / 180)
     const x = (b.lon - a.lon) * scale
     const y = b.lat - a.lat

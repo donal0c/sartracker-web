@@ -1,3 +1,5 @@
+import Database from 'better-sqlite3'
+
 import { NotTested } from './results.mjs'
 
 /** SQL assignment and the later readback must agree on every fix by time. */
@@ -30,4 +32,22 @@ export function longTrail() {
       lon: -9.75 + (walking ? (80 - Math.abs(80 - step % 160)) / 10_000 : jitter() * 0.006),
     }
   })
+}
+
+/** Moves the 25,000 recorded fixes of a disposable seeded store onto the switchback route. */
+export function placeLongTrail(file) {
+  const route = longTrail()
+  const db = new Database(file)
+  try {
+    const rows = db.prepare("SELECT rowid AS key, timestamp FROM positions WHERE timestamp_source = 'fix' ORDER BY timestamp").all()
+    if (rows.length !== route.length) throw new NotTested('Unexpected switchback fixture size.')
+    assertLongTrailOrder(rows.map(row => Date.parse(row.timestamp)))
+    const move = db.prepare('UPDATE positions SET lat = ?, lon = ? WHERE rowid = ?')
+    db.transaction(() => {
+      rows.forEach(({ key }, i) => move.run(route[i].lat, route[i].lon, key))
+    })()
+  } finally {
+    db.close()
+  }
+  return route
 }

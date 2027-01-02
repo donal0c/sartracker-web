@@ -1,4 +1,5 @@
 const { createTrailBoundaries, suspectTime } = require('../shared/trail-path.mjs')
+const { readRemovalRevision, readRemovedBreadcrumbTimes } = require('./breadcrumb-removals.cjs')
 
 /** Project earlier accepted rows and newer rejection evidence without altering either. */
 function readSuspectFixes(db, missionId) {
@@ -44,7 +45,19 @@ function readTrailBoundaries(db, missionId) {
   // An outing edit can move a boundary between two unassigned fixes
   // without moving either fix. Read it in the same transaction as the rows.
   const outings = db.prepare('SELECT started_at, ended_at FROM outings WHERE mission_id = ?')
-  return (deviceId, period) => {
+  let revision = null
+  const removedByDevice = new Map()
+  /** One person's removed moments, read once for all their pieces unless a removal changes meanwhile. */
+  const removedAt = deviceId => {
+    const current = readRemovalRevision(db, missionId)
+    if (current !== revision) removedByDevice.clear()
+    revision = current
+    if (current === 0) return undefined
+    let times = removedByDevice.get(deviceId)
+    if (times === undefined) removedByDevice.set(deviceId, times = readRemovedBreadcrumbTimes(db, missionId, deviceId))
+    return times
+  }
+  return Object.assign((deviceId, period) => {
     const cuts = memberCuts(deviceId)
     if (period === 'outing') return cuts
     const times = [...cuts]
@@ -53,7 +66,7 @@ function readTrailBoundaries(db, missionId) {
       if (outing.ended_at !== null) times.push(Date.parse(outing.ended_at))
     }
     return times.sort((a, b) => a - b)
-  }
+  }, { removedAt })
 }
 
 /** Invalidate a built or in-flight line if a new boundary can change its shape. */

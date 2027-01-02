@@ -85,6 +85,8 @@ import {
 } from './browser-evidence-loss-state'
 import { createTrailBoundaries, createTrailPath } from '../../../shared/trail-path.mjs'
 import { coveragePeriodKey } from '../tracking/coverage-filter-store'
+import { createBrowserBreadcrumbRemovals, readBrowserRemovedPositionIds } from './browser-breadcrumb-removals'
+import type { BreadcrumbRemovalStoreBoundary } from '../breadcrumb-removals/breadcrumb-removal-controller'
 import { outingWindowsOverlap } from '../outings/outing-schedule'
 import {
   DEFAULT_AUDIT_EVENT_LIMIT,
@@ -250,7 +252,7 @@ const BROWSER_HARNESS_STORAGE_KEY = 'sartracker:browser-harness'
 const MAX_PERSISTED_TRACKING_POSITIONS = 2_000
 const EMERGENCY_PERSISTED_TRACKING_POSITIONS = 500
 
-export type BrowserHarnessStore = {
+export type BrowserHarnessStore = BreadcrumbRemovalStoreBoundary & {
   readonly resolveLegacyParticipantRoster: (input: LegacyRosterAttestationInput) => Promise<MissionParticipant>
   readonly createMission: (input: CreateMissionInput) => Promise<Mission>
   readonly createOuting: (input: CreateOutingInput) => Promise<Outing>
@@ -513,6 +515,15 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
   }
 
   browserHarnessStore = {
+    ...createBrowserBreadcrumbRemovals({
+      read: () => state,
+      assertWritable: missionId => ensureMissionMutable(missionId, state.missions),
+      append: (missionId, eventType, details) => {
+        const before = state
+        state = { ...state, missionEvents: appendEvent(state.missionEvents, missionId, eventType, new Date().toISOString(), details) }
+        try { save() } catch (error) { state = before; throw error }
+      },
+    }),
     info: async () => ({
       schema_version: 9,
       database_path: '/tmp/browser-harness/mission-store.sqlite',
@@ -2155,8 +2166,10 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       }
       const activeDeviceIds = new Set(input.activeDeviceIds)
       const matchingByIdentity = new Map<string, Position>()
+      const removed = readBrowserRemovedPositionIds(state.missionEvents, input.missionId)
       for (const position of state.positions) {
         if (
+          removed.has(position.id) ||
           position.mission_id !== input.missionId ||
           position.timestamp < mission.start_time ||
           (activeDeviceIds.size > 0 && !activeDeviceIds.has(position.device_id))
@@ -3540,6 +3553,8 @@ export async function buildBrowserReplay(
     : cursor?.offset ?? 0
   const objectCursor = decodeBrowserReplayObjectCursor(input.objectCursor)
   const objectOffset = objectCursor?.offset ?? 0
+  const removedByThen = readBrowserRemovedPositionIds(state.missionEvents, missionId, selectedTime)
+  const removedNow = readBrowserRemovedPositionIds(state.missionEvents, missionId)
   const positionTracks = state.positions
     .filter((position) =>
       position.mission_id === missionId
@@ -3561,6 +3576,8 @@ export async function buildBrowserReplay(
       accuracy: position.accuracy,
       time_authority: 'fixTime' as const,
       completeness: 'complete' as const,
+      ...(removedByThen.has(position.id) ? { map_removal: 'removed' as const }
+        : removedNow.has(position.id) ? { map_removal: 'later' as const } : {}),
       sourceOrder: 0 as const,
       stableOrder: position.id,
     }))
@@ -3803,6 +3820,7 @@ function projectBrowserReplayTrack(
     accuracy: row.accuracy,
     time_authority: row.time_authority,
     completeness: row.completeness,
+    ...(row.map_removal === undefined ? {} : { map_removal: row.map_removal }),
   }
 }
 
@@ -5325,7 +5343,8 @@ function createBrowserCoverageManifest(
   // These changes can split a line without changing the saved fix count.
   const boundaryRevision = state.missionEvents.filter(event => event.mission_id === missionId &&
     ['mission_paused', 'mission_resumed', 'outing_started', 'outing_ended', 'outing_boundaries_edited',
-      'participant_added', 'participant_removed', 'participant_roster_attested', 'group_membership_changed']
+      'participant_added', 'participant_removed', 'participant_roster_attested', 'group_membership_changed',
+      'breadcrumbs_removed', 'breadcrumbs_restored']
       .includes(event.event_type)).length +
     state.participantBackfillCheckpoints.filter(row => row.mission_id === missionId).length
   const outings = state.outings
@@ -5414,6 +5433,9 @@ function createBrowserCoverageTileCatalog(
       ? [{ key: chunk.key, contentRev: chunk.contentRev }]
       : []
   })
+  const removed = readBrowserRemovedPositionIds(state.missionEvents, missionId)
+  const removedAt = (deviceId: string) => state.positions.filter(row => row.device_id === deviceId && removed.has(row.id))
+    .map(row => Date.parse(row.timestamp)).sort((a, b) => a - b)
   const boundaries = createTrailBoundaries(
     findMission(missionId, state.missions)?.trail_pauses ?? [], outings,
     state.missionParticipants.filter(row => row.mission_id === missionId),
@@ -5429,7 +5451,7 @@ function createBrowserCoverageTileCatalog(
       chunk.key,
       outings,
     )
-    return createTrailPath(positions, boundaries(chunk.key.device_id)).map(({ coordinates, gap }, index) => ({
+    return createTrailPath(positions, boundaries(chunk.key.device_id), undefined, removedAt(chunk.key.device_id)).map(({ coordinates, gap }, index) => ({
       type: 'Feature' as const,
       id: `cov:${missionId}:${chunk.key.device_id}:${coveragePeriodKey(chunk.key)}:${index}`,
       geometry: coordinates.length === 1
@@ -5470,8 +5492,9 @@ function readBrowserCoveragePositions(
   period: { readonly period_kind: 'outing' | 'unassigned'; readonly period_id: string },
   outings: readonly Outing[],
 ): readonly Position[] {
+  const removed = readBrowserRemovedPositionIds(state.missionEvents, missionId)
   return state.positions
-    .filter((position) => position.mission_id === missionId && position.device_id === deviceId)
+    .filter((position) => position.mission_id === missionId && position.device_id === deviceId && !removed.has(position.id))
     .filter((position) => {
       const containing = outings.find((outing) =>
         outing.started_at <= position.timestamp &&

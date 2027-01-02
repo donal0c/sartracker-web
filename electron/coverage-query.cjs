@@ -3,6 +3,7 @@ const { findCoverageHistoryGap } = require('./coverage-history-completeness.cjs'
 
 const { compareStringsByCodeUnit } = require('./deterministic-string-order.cjs')
 const { resolveCoveragePeriod } = require('./coverage-period-resolver.cjs')
+const { prepareBreadcrumbFilter } = require('./breadcrumb-removals.cjs')
 
 const DEFAULT_PAGE_LIMIT = 10_000
 const MAX_PAGE_LIMIT = 10_000
@@ -63,7 +64,8 @@ function summarizeCoverageChunksForDevice(
       position.timestamp
     FROM positions AS position
     WHERE position.mission_id = ? AND position.device_id = ?
-      AND position.timestamp_source = 'fix' AND (position.lat <> 0 OR position.lon <> 0)
+      AND position.timestamp_source = 'fix' AND (position.lat <> 0 OR position.lon <> 0)${
+  prepareBreadcrumbFilter(database, missionId).sql(deviceId, 'position.id')}
     ORDER BY position.timestamp ASC, position.id ASC`)
     .raw()
     .iterate(missionId, deviceId)
@@ -465,6 +467,7 @@ function readCoverageRows(database, input) {
 
 /** Builds the indexed outing or Unassigned logical-chunk statement. */
 function createCoverageRowsQuery(database, missionId, key, cursor = null, limit = null, forTrail = false) {
+  const removedSql = prepareBreadcrumbFilter(database, missionId).sql(key.device_id, 'position.id')
   // Only tile drawing needs accuracy. Keep the existing paged evidence contract.
   const accuracy = forTrail ? ', position.accuracy' : ''
   const cursorSql = cursor === null
@@ -488,7 +491,7 @@ function createCoverageRowsQuery(database, missionId, key, cursor = null, limit 
         FROM positions AS position
         WHERE position.mission_id = ? AND position.device_id = ?
           AND position.timestamp_source = 'fix' AND (position.lat <> 0 OR position.lon <> 0)
-          AND position.timestamp >= ?${endSql}${cursorSql}
+          AND position.timestamp >= ?${endSql}${cursorSql}${removedSql}
         ORDER BY position.timestamp ASC, position.id ASC${limitSql}`),
       params: [
         missionId,
@@ -508,7 +511,7 @@ function createCoverageRowsQuery(database, missionId, key, cursor = null, limit 
         position.device_id, position.timestamp, position.lat, position.lon, position.data_origin${accuracy}
       FROM positions AS position
       WHERE position.mission_id = ? AND position.device_id = ?
-        AND position.timestamp_source = 'fix' AND (position.lat <> 0 OR position.lon <> 0)${cursorSql}
+        AND position.timestamp_source = 'fix' AND (position.lat <> 0 OR position.lon <> 0)${cursorSql}${removedSql}
         AND NOT EXISTS (
           SELECT 1 FROM outings AS outing
           WHERE outing.mission_id = position.mission_id

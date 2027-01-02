@@ -1,3 +1,5 @@
+const { readRemovalRevision } = require('./breadcrumb-removals.cjs')
+
 /**
  * Checks durable reconciliation against the retained mission window using only
  * bounded mission, checkpoint and coverage-ledger metadata. Roster selection
@@ -19,6 +21,11 @@ function findCoverageHistoryGap(database, missionId, inventoryDeviceIds) {
   const windowStart = Date.parse(mission.start_time)
   const windowEnd = mission.finish_time ?? mission.pause_time
   if (!Number.isFinite(windowStart)) return 'incomplete'
+  // Coverage bounds leave out removed breadcrumbs. Those fixes were still
+  // received, so they still count towards how much history had to be read.
+  const readNewest = readRemovalRevision(database, missionId) === 0 ? null
+    : database.prepare(`SELECT timestamp FROM positions WHERE mission_id = ? AND device_id = ?
+      AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0) ORDER BY timestamp DESC LIMIT 1`)
   let gap = null
   for (const deviceId of deviceIds) {
     const checkpoint = byDevice.get(deviceId)
@@ -28,7 +35,8 @@ function findCoverageHistoryGap(database, missionId, inventoryDeviceIds) {
     const requestedUntil = Date.parse(checkpoint.requested_until)
     const requiredFrom = Date.parse(checkpoint.requested_from)
     const latestRetained = chunks.filter((chunk) => chunk.device_id === deviceId)
-      .reduce((latest, chunk) => chunk.max_ts === null ? latest : Math.max(latest, Date.parse(chunk.max_ts)), requestedUntil)
+      .reduce((latest, chunk) => chunk.max_ts === null ? latest : Math.max(latest, Date.parse(chunk.max_ts)),
+        Math.max(requestedUntil, Date.parse(readNewest?.get(missionId, deviceId)?.timestamp ?? checkpoint.requested_until)))
     const requiredUntil = windowEnd === null ? latestRetained : Math.max(latestRetained, Date.parse(windowEnd))
     if (!Number.isFinite(requiredUntil) || !Number.isFinite(requiredFrom)) return 'incomplete'
     if (!Number.isFinite(from) || !Number.isFinite(until) || from > requiredFrom) return 'incomplete'

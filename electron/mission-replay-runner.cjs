@@ -1,5 +1,6 @@
 const path = require('node:path')
 const { Worker } = require('./mission-worker.cjs')
+const { createRemovalClockMemory } = require('./breadcrumb-removal-clock.cjs')
 const { archiveReviewProjectionError } = require('./archive-review-result-projection.cjs')
 const { normalizeReplayWorkerQuery } = require('./mission-replay-query.cjs')
 const { assertReplayResultBounded } = require('./mission-replay-message-policy.cjs')
@@ -11,6 +12,7 @@ const DEFAULT_WORKER_PATH = path.join(__dirname, 'mission-replay-worker.cjs')
 let lastDatabase
 const checkedSources = new Map()
 let checkedPoints = 0
+const removalClocks = createRemovalClockMemory()
 
 /** Reuse the last database's verified ordinals for subsequent pages and the map worker. */
 function replayGpxChecks(databasePath) {
@@ -55,6 +57,7 @@ function runMissionReplayInWorker(input) {
         workerData: {
           databasePath: input.databasePath,
           ...replayGpxChecks(input.databasePath),
+          ...removalClocks.give(input.databasePath, normalizedQuery.missionId),
           query: normalizedQuery,
           kind: input.kind,
           ...(input.archiveReview === true ? { archiveReview: true } : {}),
@@ -91,6 +94,7 @@ function runMissionReplayInWorker(input) {
       const validationError = validateBoundedReplayMessage(message, normalizedQuery.trackLimit)
       if (validationError === null) {
         rememberGpxChecks(input.databasePath, message.gpxChecks)
+        removalClocks.keep(input.databasePath, normalizedQuery.missionId, message.removalClock)
         completed = message.result
       } else {
         // Emit from the main process before termination can discard worker output.
@@ -148,6 +152,7 @@ function safeMessage(value) {
 }
 
 module.exports = {
+  removalClocks,
   replayGpxChecks,
   createAbortError,
   reportPagingFailure,

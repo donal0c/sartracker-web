@@ -17,7 +17,7 @@ const REPLAY_EVIDENCE_LAYERS: readonly maplibregl.AddLayerObject[] = [
   { id: 'review-points', type: 'circle', source: REPLAY_EVIDENCE_SOURCE, filter: ['==', '$type', 'Point'],
     paint: {
       'circle-radius': ['match', ['get', 'category'], 'current', 7, 'objects', 6, 3],
-      'circle-color': ['match', ['get', 'category'], 'current', '#38bdf8', 'gpx', '#c084fc', 'objects', '#fbbf24', '#fb923c'],
+      'circle-color': ['match', ['get', 'category'], 'current', '#38bdf8', 'gpx', '#c084fc', 'objects', '#fbbf24', 'breadcrumbs_removed', '#a8a29e', '#fb923c'],
       'circle-stroke-width': 1, 'circle-stroke-color': '#0c0a09',
     } },
   { id: 'review-labels', type: 'symbol', source: REPLAY_EVIDENCE_SOURCE,
@@ -44,6 +44,19 @@ export function ensureReplayEvidenceLayers(map: maplibregl.Map): void {
 /** Adds the marker layer after its images are registered in the current style. */
 export function ensureReplayMarkerLayer(map: maplibregl.Map): void {
   if (!map.getLayer(REPLAY_MARKER_LAYER.id)) map.addLayer(REPLAY_MARKER_LAYER)
+}
+
+/** Replay shows breadcrumbs as they were at the selected time, unless the operator asks otherwise. */
+export function hiddenReplayCategories(
+  hidden: readonly string[],
+  view: { readonly showRemoved: boolean; readonly hideLater: boolean },
+): readonly string[] {
+  const none = hidden.includes('breadcrumbs')
+  return [
+    ...hidden,
+    ...(none || !view.showRemoved ? ['breadcrumbs_removed'] : []),
+    ...(none || view.hideLater ? ['breadcrumbs_removed_later'] : []),
+  ]
 }
 
 /** Applies category choices to the layers present in the caller's current style. */

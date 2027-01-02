@@ -4,6 +4,7 @@ import type { RenderableMapId } from '../../lib/map-config'
 import type { MapHealth } from '../../lib/map-health'
 import type { HoverCoordinate } from './use-map-instance'
 import { useMapInstance } from './use-map-instance'
+import { useMapBreadcrumbRemovals } from './use-map-breadcrumb-removals'
 import { useMapDrawingInteractions } from './use-map-drawing-interactions'
 import { useMapDrawingOverlays } from './use-map-drawing-overlays'
 import { useMapGpxOverlays } from './use-map-gpx-overlays'
@@ -55,6 +56,12 @@ export function useMapController(): MapController {
   })
   useMapMeasurementOverlays({
     activeBasemapId: mapInstance.activeBasemapId,
+    mapRef: mapInstance.mapRef,
+    mapReadyVersion: mapInstance.mapReadyVersion,
+  })
+  useMapBreadcrumbRemovals({
+    activeBasemapId: mapInstance.activeBasemapId,
+    containerRef: mapInstance.containerRef,
     mapRef: mapInstance.mapRef,
     mapReadyVersion: mapInstance.mapReadyVersion,
   })

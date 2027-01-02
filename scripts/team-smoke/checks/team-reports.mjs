@@ -23,8 +23,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { chromium } from 'playwright'
-import Database from 'better-sqlite3'
-import { assertLongTrailOrder, disclosesLongTrailError, longTrail } from '../lib/long-trail.mjs'
+import { disclosesLongTrailError, placeLongTrail } from '../lib/long-trail.mjs'
 
 import { FIELD_SHAPE_MISSION_NAME, generateMissionStoreFixture } from '../../../build/seed-mission-store-runtime.js'
 import { delay, launchApp } from '../lib/app.mjs'
@@ -446,19 +445,7 @@ async function runLongTrailBends(ctx) {
   })
   const file = path.join(profile, STORE_FILE)
   await copyFile(fixture.outputPath, file)
-  const route = longTrail()
-  const db = new Database(file)
-  try {
-    const rows = db.prepare("SELECT rowid AS key, timestamp FROM positions WHERE timestamp_source = 'fix' ORDER BY timestamp").all()
-    if (rows.length !== route.length) throw new NotTested('Unexpected switchback fixture size.')
-    assertLongTrailOrder(rows.map(row => Date.parse(row.timestamp)))
-    const move = db.prepare('UPDATE positions SET lat = ?, lon = ? WHERE rowid = ?')
-    db.transaction(() => {
-      rows.forEach(({ key }, i) => move.run(route[i].lat, route[i].lon, key))
-    })()
-  } finally {
-    db.close()
-  }
+  const route = placeLongTrail(file)
   const { stored, names } = storedTrail(profile)
   const walk = stored.sort((a, b) => a.time - b.time).filter((_, i) => route[i].walking)
   // An unconfigured profile draws only Mission History. Connect the local

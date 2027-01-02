@@ -21,6 +21,7 @@ describe('outing fix-summary query', () => {
     try {
       database.exec(`
         CREATE TABLE outings (id TEXT PRIMARY KEY, mission_id TEXT, started_at TEXT, ended_at TEXT);
+        CREATE TABLE mission_events (id TEXT PRIMARY KEY, mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
         CREATE TABLE positions (id TEXT PRIMARY KEY, mission_id TEXT, timestamp TEXT, timestamp_source TEXT, lat REAL NOT NULL, lon REAL NOT NULL);
         INSERT INTO outings VALUES ('a', 'm', '2026-08-20T09:00:00.000Z', NULL);
         INSERT INTO positions VALUES
@@ -41,6 +42,7 @@ describe('outing fix-summary query', () => {
     const database = new Database(':memory:')
     database.exec(`
       CREATE TABLE outings (id TEXT PRIMARY KEY, mission_id TEXT, started_at TEXT, ended_at TEXT);
+      CREATE TABLE mission_events (id TEXT PRIMARY KEY, mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
       CREATE TABLE positions (id TEXT PRIMARY KEY, mission_id TEXT, timestamp TEXT, timestamp_source TEXT, lat REAL NOT NULL, lon REAL NOT NULL);
       INSERT INTO outings VALUES
         ('outing-a', 'mission-1', '2026-08-20T09:00:00.000Z', '2026-08-20T11:00:00.000Z'),
@@ -67,6 +69,7 @@ describe('outing fix-summary query', () => {
     const database = new Database(':memory:')
     database.exec(`
       CREATE TABLE outings (id TEXT PRIMARY KEY, mission_id TEXT, started_at TEXT, ended_at TEXT);
+      CREATE TABLE mission_events (id TEXT PRIMARY KEY, mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
       CREATE TABLE positions (id TEXT PRIMARY KEY, mission_id TEXT, timestamp TEXT, timestamp_source TEXT, lat REAL NOT NULL, lon REAL NOT NULL);
       INSERT INTO positions VALUES ('legacy', 'legacy-mission', '2026-08-20T10:00:00.000Z', 'fix', 52, -9);
     `)
@@ -83,6 +86,7 @@ describe('outing fix-summary query', () => {
     const database = new Database(':memory:')
     database.exec(`
       CREATE TABLE outings (id TEXT PRIMARY KEY, mission_id TEXT, started_at TEXT, ended_at TEXT);
+      CREATE TABLE mission_events (id TEXT PRIMARY KEY, mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
       CREATE TABLE positions (id TEXT PRIMARY KEY, mission_id TEXT, timestamp TEXT, timestamp_source TEXT, lat REAL NOT NULL, lon REAL NOT NULL);
       INSERT INTO outings VALUES
         ('outing-a', 'mission-1', '2026-08-20T09:00:00.000Z', '2026-08-20T11:00:00.000Z');

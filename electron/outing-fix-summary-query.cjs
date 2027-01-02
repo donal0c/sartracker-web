@@ -1,4 +1,5 @@
 const MAX_MISSION_ID_LENGTH = 200
+const { prepareBreadcrumbFilter } = require('./breadcrumb-removals.cjs')
 const { findContainingOutingIndex } = require('./coverage-period-resolver.cjs')
 
 /** Reads exact per-outing and Unassigned accepted-fix counts from one snapshot. */
@@ -10,9 +11,11 @@ function readOutingFixSummary(database, input) {
     const acceptedFixCounts = outingRows.map(() => 0)
     let totalAcceptedFixCount = 0
     // Count only fixes the map draws: the trail and whole-history layers admit
-    // rows with authoritative fix-time provenance only [DON-338 LIF-11].
+    // rows with authoritative fix-time provenance only [DON-338 LIF-11], less
+    // any an operator removed from the map.
+    const removedSql = prepareBreadcrumbFilter(database, missionId).sql()
     for (const position of database.prepare(
-      "SELECT timestamp FROM positions WHERE mission_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)",
+      `SELECT timestamp FROM positions WHERE mission_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)${removedSql}`,
     ).iterate(missionId)) {
       totalAcceptedFixCount += 1
       const outingIndex = findContainingOutingIndex(outingRows, position.timestamp)

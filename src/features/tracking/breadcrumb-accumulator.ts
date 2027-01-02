@@ -18,7 +18,7 @@ import { LONG_SILENCE_MS, MAX_THINNED_SPACING_MS } from '../../../shared/trail-p
 // of the full requested window. A high-frequency tracker must not evict another
 // rescuer's route, and its own older route must not disappear just because the
 // device keeps reporting later fixes.
-const MAX_BREADCRUMB_POSITIONS_PER_DEVICE = 5_000
+export const MAX_BREADCRUMB_POSITIONS_PER_DEVICE = 5_000
 /**
  * The live trail line breaks where two consecutive drawn fixes are more than
  * this far apart in time. Thinning must preserve exactly those breaks

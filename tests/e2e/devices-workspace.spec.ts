@@ -1402,6 +1402,7 @@ function readFixtureDots(input: import('../../src/infrastructure/mission-store/t
     db.exec(`
       CREATE TABLE missions (id, start_time);
       CREATE TABLE devices (mission_id, device_id);
+      CREATE TABLE mission_events (id TEXT PRIMARY KEY, mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
       CREATE TABLE positions (id TEXT PRIMARY KEY, mission_id, device_id, source_position_id, lat, lon, timestamp, timestamp_source, data_origin);
       CREATE INDEX device_time ON positions(mission_id, device_id, timestamp);
     `)

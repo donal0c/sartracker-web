@@ -21,7 +21,7 @@ import {
 /** Keep the same page and its local-time formatting across map progress and live updates. */
 const ReplayTrackRows = memo(function ReplayTrackRows(result: Pick<NonNullable<MissionReplayRuntimeState['result']>, 'tracks' | 'timezone'>) {
   return result.tracks.map((track) => <div className="grid gap-1 rounded-xl border border-stone-800 bg-stone-950/40 p-3 text-xs text-stone-300 md:grid-cols-[minmax(9rem,1fr)_minmax(12rem,1.5fr)]" data-testid={`mission-replay-track-${track.evidence_id}`} key={track.evidence_id}>
-    <strong className="text-stone-100">{track.source_type === 'traccar_fix' ? 'Traccar fixTime' : 'GPX source time'}</strong>
+    <strong className="text-stone-100">{track.source_type === 'traccar_fix' ? 'Traccar fixTime' : 'GPX source time'}{track.map_removal === undefined ? '' : track.map_removal === 'removed' ? ' · removed from the map' : ' · removed from the map later'}</strong>
     <span>{formatReplayTime(track.effective_at, result.timezone)}</span>
     <span className="font-mono">{track.lat.toFixed(6)}, {track.lon.toFixed(6)}</span>
     <span className="font-mono text-stone-500">{track.track_id}</span>

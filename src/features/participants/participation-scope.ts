@@ -67,10 +67,23 @@ export function createParticipationScopePublisher(): (input: ScopeInput) => Part
         members.length !== (last.observedCurrentMembers?.length ?? 0) ||
         members.some((member, i) => last.observedCurrentMembers?.[i]?.deviceId !== member.deviceId ||
           last.observedCurrentMembers[i].groupStart !== member.groupStart)) {
-      previous = { input, scope: createParticipationScope(input) }
+      const scope = createParticipationScope(input)
+      // Backfill progress replaces every row without moving anybody's times. Keeping the
+      // same rule then spares each long trail cut by it from being worked out again.
+      previous = { input, scope: previous && describeTimes(previous.input) === describeTimes(input)
+        ? { ...scope, includesAt: previous.scope.includesAt } : scope }
     }
     return { ...previous.scope }
   }
+}
+
+/** Everything `includesAt` reads, and nothing else. */
+function describeTimes({ participants, membershipEvents, backfillCheckpoints = [] }: ScopeInput): string {
+  return JSON.stringify([
+    participants.map(row => [row.kind, row.traccar_device_id, row.mission_team_id, row.effective_from, row.removed_at]),
+    membershipEvents.map(row => [row.traccar_device_id, row.mission_team_id, row.observed_at, row.sequence, row.change]),
+    backfillCheckpoints.map(row => [row.traccar_device_id, row.window_from, row.window_to]),
+  ])
 }
 
 type Trail = TrackingSnapshot['breadcrumbs']

@@ -1,5 +1,6 @@
 const { createHash } = require('node:crypto')
 const { prepareGpxDisplay, displayPredicate, displayWarnings } = require('./gpx-replay-display.cjs')
+const { replayRemovalLimitations, tagReplayTracks } = require('./breadcrumb-removals.cjs')
 const {
   isArchiveBearingDrawing, omitUnreadableBearingMetadata, scrubSessionPaths,
 } = require('./archive-review-result-projection.cjs')
@@ -160,6 +161,7 @@ function readMissionReplayStateWithinSnapshot(database, input, archiveSessionDir
     limitations: [
       ...missionState.limitations,
       ...limitations,
+      ...replayRemovalLimitations(database, normalized),
       ...(outingFilterPage.nextCursor === null ? [] : [{
         code: 'outing_filter_choices_paged',
         message: 'Additional eligible GPX outings are available through bounded filter-choice pages.',
@@ -515,7 +517,7 @@ function readTrackRows(database, input, cursor) {
   const page = readTrackRowsBySourceIndex(database, input, cursor)
   const staticGpxPointCount = countStaticGpxPoints(database, input)
   return {
-    tracks: page.rows.map(stripReplayOrderFields),
+    tracks: tagReplayTracks(database, input, page.rows.map(stripReplayOrderFields)),
     offset: page.offset,
     totalTrackCount,
     staticGpxPointCount,

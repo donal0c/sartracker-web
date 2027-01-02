@@ -5,6 +5,7 @@ import {
   applyDrawingController,
   applyDrawingRuntime,
 } from '../drawings/drawing-store'
+import { startBreadcrumbRemovalRuntime } from '../breadcrumb-removals/breadcrumb-removal-runtime'
 import { startDrawingRuntime } from '../drawings/start-drawing-runtime'
 import { clearDrawingFailure, reportDrawingFailure } from '../layers/layer-visibility-save-store'
 import { saveNewDrawingShown } from '../layers/new-drawing-save'
@@ -76,6 +77,12 @@ export type CoreFeatureRuntimeMissionStore = Pick<
   | 'listOutings'
   | 'readOutingFixSummary'
   | 'cancelOutingFixSummary'
+  | 'listDevices'
+  | 'readBreadcrumbRemovals'
+  | 'previewBreadcrumbRemoval'
+  | 'cancelBreadcrumbRemovalPreview'
+  | 'confirmBreadcrumbRemoval'
+  | 'restoreBreadcrumbRemoval'
   | 'selectMissionParticipants'
   | 'addMissionParticipant'
   | 'removeMissionParticipant'
@@ -224,6 +231,8 @@ export async function startCoreFeatureRuntimes(
   } else {
     applyOutingController(null)
   }
+
+  startBreadcrumbRemovalRuntime(options.missionStore)
 
   participantRuntimeController =
     missionModelEnabled && hasParticipantStoreBoundary(options.missionStore)

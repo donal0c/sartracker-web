@@ -6,6 +6,8 @@ export const MAX_THINNED_SPACING_MS: number
 export type TrailBoundaries = {
   (deviceId: string): readonly number[]
   readonly key: string
+  /** Moments at which a breadcrumb was taken off the map, in order. */
+  readonly removedAt?: (deviceId: string) => ArrayLike<number> | undefined
 }
 export function createTrailBoundaries(
   pauses: readonly string[],
@@ -27,6 +29,7 @@ export function createTrailPath(
   rows: Iterable<Fix>,
   boundaries?: readonly number[],
   longSilenceMs?: number,
+  removedAt?: ArrayLike<number>,
 ): { coordinates: [number, number][], gap: boolean }[]
 export function toTrailGeometry(coordinates: [number, number][]):
   | { type: 'Point', coordinates: [number, number] }

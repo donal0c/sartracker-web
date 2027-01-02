@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import maplibregl, { type GeoJSONSource } from 'maplibre-gl'
 import type { ReplayMapState } from './load-replay-map'
 import { inspectReplayDots, REPLAY_INSPECTION_PREFIX } from './inspect-replay-dots'
@@ -16,7 +16,7 @@ import { openMapNotice } from '../map/map-notice-popup'
 import { recordDiagnosticEvent } from '../diagnostics/diagnostic-event-log'
 import {
   applyReplayLayerFilters, EMPTY_REPLAY_EVIDENCE, ensureReplayEvidenceLayers,
-  ensureReplayMarkerLayer, REPLAY_EVIDENCE_SOURCE, replayHitLayers,
+  ensureReplayMarkerLayer, hiddenReplayCategories, REPLAY_EVIDENCE_SOURCE, replayHitLayers,
 } from './replay-evidence-style'
 
 type GraphicsStatus = 'available' | 'unavailable' | 'restoring'
@@ -73,7 +73,12 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
   const [styleVersion, setStyleVersion] = useState(0)
   const [graphics, setGraphics] = useState<GraphicsStatus>('available')
   const [retry, setRetry] = useState(0)
-  const [hidden, setHidden] = useState<readonly string[]>([])
+  const [hiddenLayers, setHidden] = useState<readonly string[]>([])
+  const [showRemoved, setShowRemoved] = useState(false)
+  const [hideLater, setHideLater] = useState(false)
+  const hasRemoved = evidence.data?.removed !== undefined
+  const hidden = useMemo(() => hasRemoved ? hiddenReplayCategories(hiddenLayers, { showRemoved, hideLater }) : hiddenLayers,
+    [hasRemoved, hiddenLayers, showRemoved, hideLater])
   const [basemap, setBasemap] = useState<ReplayBasemap | null>(null)
   const [detail, setDetail] = useState('')
   const [gridStatus, setGridStatus] = useState('')
@@ -437,10 +442,11 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     <div className="flex flex-wrap gap-4">
       {basemap?.mapId === DISCOVERY && <IrishGridToggle />}
       {(['breadcrumbs', 'current', 'gpx', 'objects'] as const).map((category) => <label key={category} className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={!hidden.includes(category)} onChange={(event) => setHidden(event.target.checked ? hidden.filter((value) => value !== category) : [...hidden, category])} />
+        <input type="checkbox" checked={!hiddenLayers.includes(category)} onChange={(event) => setHidden(event.target.checked ? hiddenLayers.filter((value) => value !== category) : [...hiddenLayers, category])} />
         {category === 'current' ? 'Current at selected time' : category === 'gpx' ? 'Dated GPX' : category === 'objects' ? 'Markers and drawings' : 'Breadcrumbs'}
       </label>)}
     </div>
+    {evidence.data?.removed && <ReplayRemovedBreadcrumbs {...evidence.data.removed} {...{ showRemoved, setShowRemoved, hideLater, setHideLater }} />}
     {basemap?.notice ? <p role="status" className="text-amber-200" data-testid="replay-basemap-notice">{basemap.notice}</p> : null}
     {gridStatus && graphics === 'available' && basemap?.mapId === DISCOVERY &&
       <p role="status" className="text-amber-200" data-testid="irish-grid-status">{gridStatus}</p>}
@@ -462,4 +468,29 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
       aria-hidden={graphics !== 'available'} aria-label="Read-only selected mission evidence map" data-basemap-id={basemap?.mapId} data-testid="mission-replay-map-canvas" />
     <p className="text-xs text-stone-300">Historical evidence only. Blue positions are last known at the selected time, not live locations. When a device reported different positions for the same time, every one is marked as conflicting. Purple dots have source GPX timestamps; undated GPX is static outing evidence outside precise replay. Click a point to inspect its identity and time.</p>
   </section>
+}
+
+/** Says what an operator had taken off the map, and lets a reviewer choose either view. */
+function ReplayRemovedBreadcrumbs(props: {
+  readonly then: number
+  readonly later: number
+  readonly showRemoved: boolean
+  readonly setShowRemoved: (show: boolean) => void
+  readonly hideLater: boolean
+  readonly setHideLater: (hide: boolean) => void
+}) {
+  const count = (value: number) => `${value.toLocaleString('en-IE')} ${value === 1 ? 'breadcrumb' : 'breadcrumbs'}`
+  return <div className="space-y-2 rounded-xl border border-stone-600 p-3 text-sm" data-testid="replay-removed-breadcrumbs">
+    {props.then > 0 && <>
+      <p>{count(props.then)} had been removed from the map by this time. {props.showRemoved ? 'Shown in grey.' : 'Hidden here.'}</p>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={props.showRemoved}
+        onChange={(event) => props.setShowRemoved(event.target.checked)} />Show breadcrumbs already removed</label>
+    </>}
+    {props.later > 0 && <>
+      <p>{count(props.later)} {props.later === 1 ? 'was' : 'were'} removed after this time. {props.hideLater ? 'Hidden here.' : 'Shown, because the team could see them then.'}</p>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={props.hideLater}
+        onChange={(event) => props.setHideLater(event.target.checked)} />Hide breadcrumbs removed later</label>
+    </>}
+    <p className="text-xs text-stone-300">Removing breadcrumbs changes the map only. Every position stays in the mission record.</p>
+  </div>
 }

@@ -9,6 +9,7 @@ const inspection: Record<string, Uint8Array<ArrayBuffer>> = {}
 const encoder = new TextEncoder()
 const limitations: ReplayProjectionLimitation[] = []
 const bounds: [number, number, number, number] = [180, 90, -180, -90]
+const removed = { then: 0, later: 0 }
 
 /** Extends map bounds over already validated GeoJSON coordinates. */
 function extend(value: unknown): void {
@@ -23,7 +24,10 @@ function extend(value: unknown): void {
 function append(data: ReplayProjectedCollection): void {
   for (const limitation of data.limitations) limitations.push(limitation)
   if (!data.features.length) return
-  for (const feature of data.features) if ('coordinates' in feature.geometry) extend(feature.geometry.coordinates)
+  for (const feature of data.features) {
+    // A breadcrumb hidden at the start must not decide where the map opens.
+    if ('coordinates' in feature.geometry && feature.properties?.category !== 'breadcrumbs_removed') extend(feature.geometry.coordinates)
+  }
   parts.push(new Blob([parts.length ? ',' : '', JSON.stringify(data.features).slice(1, -1)]))
 }
 
@@ -60,14 +64,20 @@ function packDots(data: ReplayProjectedCollection): ReplayProjectedCollection {
 /** Builds large GeoJSON away from the live renderer and hands MapLibre a Blob URL. */
 self.onmessage = (event: MessageEvent<{ tracks?: MissionReplayTrackRecord[]; objects?: MissionReplayReadResult['objects']; finish?: boolean }>) => {
   try {
+    for (const track of event.data.tracks ?? []) {
+      if (track.map_removal === 'removed') removed.then++
+      else if (track.map_removal === 'later') removed.later++
+    }
     if (event.data.tracks) append(packDots(projectReplayTracks(event.data.tracks, latest)))
     if (event.data.objects) objects.push(...event.data.objects)
     if (!event.data.finish) { self.postMessage({ ready: true }); return }
     append(projectReplayRemainder(latest, objects))
     const blob = new Blob(['{"type":"FeatureCollection","features":[', ...parts, ']}'], { type: 'application/geo+json' })
     const transfer = Object.values(inspection).map((batch) => batch.buffer)
-    if (transfer.length) self.postMessage({ blob, bounds, limitations, inspection }, { transfer })
-    else self.postMessage({ blob, bounds: parts.length ? bounds : null, limitations })
+    const result = { blob, bounds: bounds[0] <= bounds[2] ? bounds : null, limitations,
+      ...(removed.then + removed.later > 0 ? { removed } : {}) }
+    if (transfer.length) self.postMessage({ ...result, inspection }, { transfer })
+    else self.postMessage(result)
   } catch (error) {
     self.postMessage({ error: error instanceof Error ? error.message : 'Map projection failed.' })
   }

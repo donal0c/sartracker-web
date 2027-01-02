@@ -8,6 +8,7 @@ import { LayerCatalogRuntimeBridge } from './features/layers/layer-catalog-runti
 import { MarkerDialog } from './components/marker-dialog'
 import { MarkerStatusBanner } from './components/marker-status-banner'
 import { MarkerRuntimeBridge } from './features/markers/marker-runtime-bridge'
+import { BreadcrumbRemovalRuntimeBridge } from './features/breadcrumb-removals/breadcrumb-removal-runtime-bridge'
 import { OutingRuntimeBridge } from './features/outings/outing-runtime-bridge'
 import { ParticipantRuntimeBridge } from './features/participants/participant-runtime-bridge'
 import { MeasurementRuntimeBridge } from './features/measurements/measurement-runtime-bridge'
@@ -107,6 +108,7 @@ function App() {
       <LayerCatalogRuntimeBridge />
       <MarkerRuntimeBridge />
       <OutingRuntimeBridge />
+      <BreadcrumbRemovalRuntimeBridge />
       <ParticipantRuntimeBridge />
       <MeasurementRuntimeBridge />
       <MissionReviewRuntimeBridge />

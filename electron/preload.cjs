@@ -102,6 +102,11 @@ const MISSION_STORE_CHANNELS = {
   cancelBreadcrumbQuery: 'sartracker:mission-store:cancel-breadcrumb-query',
   listExactBreadcrumbDotPage: 'sartracker:mission-store:list-exact-breadcrumb-dot-page',
   cancelExactBreadcrumbDotQuery: 'sartracker:mission-store:cancel-exact-breadcrumb-dot-query',
+  readBreadcrumbRemovals: 'sartracker:mission-store:read-breadcrumb-removals',
+  previewBreadcrumbRemoval: 'sartracker:mission-store:preview-breadcrumb-removal',
+  cancelBreadcrumbRemovalPreview: 'sartracker:mission-store:cancel-breadcrumb-removal-preview',
+  confirmBreadcrumbRemoval: 'sartracker:mission-store:confirm-breadcrumb-removal',
+  restoreBreadcrumbRemoval: 'sartracker:mission-store:restore-breadcrumb-removal',
   readCoverageManifest: 'sartracker:mission-store:read-coverage-manifest',
   readCoverageChunk: 'sartracker:mission-store:read-coverage-chunk',
   readCoverageClaim: 'sartracker:mission-store:read-coverage-claim',
@@ -519,6 +524,45 @@ function projectMissionCreateForIpc(input) {
     output.notes = input.notes
   }
   return output
+}
+
+const BREADCRUMB_REMOVAL_METHODS = new Set([
+  'readBreadcrumbRemovals', 'previewBreadcrumbRemoval', 'cancelBreadcrumbRemovalPreview',
+  'confirmBreadcrumbRemoval', 'restoreBreadcrumbRemoval',
+])
+
+/** Bounds one identity by its stored size. */
+function projectBreadcrumbText(value, label, maximumBytes) {
+  if (typeof value !== 'string' || value.length > maximumBytes || mutableEvidenceUtf8Length(value) > maximumBytes) {
+    throw new Error(`${label} is invalid.`)
+  }
+  return value
+}
+
+/** Copies a bounded list, checking each entry. The store words its own refusals of smaller mistakes. */
+function projectBreadcrumbList(value, label, maximumLength, project) {
+  if (value === undefined || value === null) return value
+  if (!Array.isArray(value) || value.length > maximumLength) throw new Error(`${label} is invalid.`)
+  return value.map(project)
+}
+
+/** Copies only the known, bounded fields of one breadcrumb choice before it is cloned. */
+function projectBreadcrumbSelectionForIpc(input) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new Error('The breadcrumb choice is invalid.')
+  // Stored identities are accepted as they are, so only their size is checked.
+  const identity = (label, maximumLength) => value => projectBreadcrumbText(value, label, maximumLength)
+  const time = value => value === undefined || value === null ? value : identity('The breadcrumb time', 64)(value)
+  return {
+    missionId: identity('The breadcrumb mission', 800)(input.missionId),
+    mode: identity('The breadcrumb choice', 32)(input.mode),
+    areaIds: projectBreadcrumbList(input.areaIds, 'The list of search areas', 1_000, identity('The search area', 200)),
+    deviceIds: projectBreadcrumbList(input.deviceIds, 'The list of people', 10_000, identity('The person', 2_000)),
+    shape: projectBreadcrumbList(input.shape, 'The drawn shape', 1_000, corner => [Number(corner?.[0]), Number(corner?.[1])]),
+    points: projectBreadcrumbList(input.points, 'The list of clicked breadcrumbs', 1_000, point => (
+      { lon: Number(point?.lon), lat: Number(point?.lat), radiusMetres: Number(point?.radiusMetres) })),
+    from: time(input.from),
+    to: time(input.to),
+  }
 }
 
 /** Mirrors the main Replay request-ID contract before Electron serializes IPC. */
@@ -1600,6 +1644,7 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
         .filter(([methodName]) => !REPLAY_STORE_METHODS.has(methodName)
           && !BOUNDED_EVIDENCE_STORE_METHODS.has(methodName)
           && !ARCHIVE_STORE_METHODS.has(methodName)
+          && !BREADCRUMB_REMOVAL_METHODS.has(methodName)
           && methodName !== 'createMission' && methodName !== 'resumeMission')
         .map(([methodName, channel]) => [
           methodName,
@@ -1647,6 +1692,33 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
           ARCHIVE_IPC_LIMITS.missionId,
         ),
       )],
+      ['readBreadcrumbRemovals', (missionId) => ipcRenderer.invoke(
+        MISSION_STORE_CHANNELS.readBreadcrumbRemovals,
+        projectBreadcrumbText(missionId, 'The breadcrumb mission', 800),
+      )],
+      ['previewBreadcrumbRemoval', (input) => ipcRenderer.invoke(
+        MISSION_STORE_CHANNELS.previewBreadcrumbRemoval,
+        projectBreadcrumbSelectionForIpc(input),
+      )],
+      ['cancelBreadcrumbRemovalPreview', (preview) => ipcRenderer.invoke(
+        MISSION_STORE_CHANNELS.cancelBreadcrumbRemovalPreview,
+        typeof preview === 'object' && preview !== null
+          ? { missionId: projectBreadcrumbText(preview.missionId, 'The breadcrumb mission', 800) }
+          : projectBreadcrumbText(preview, 'The breadcrumb preview', 200),
+      )],
+      ['confirmBreadcrumbRemoval', (input) => {
+        // A reason may run over several lines, so only its size is checked here.
+        if (typeof input?.reason !== 'string' || input.reason.length > 4_000) throw new Error('The reason is too long. Shorten it and try again.')
+        return ipcRenderer.invoke(MISSION_STORE_CHANNELS.confirmBreadcrumbRemoval, {
+          missionId: projectBreadcrumbText(input.missionId, 'The breadcrumb mission', 800),
+          token: projectBreadcrumbText(input.token, 'The breadcrumb preview', 200),
+          reason: input.reason,
+        })
+      }],
+      ['restoreBreadcrumbRemoval', (input) => ipcRenderer.invoke(MISSION_STORE_CHANNELS.restoreBreadcrumbRemoval, {
+        missionId: projectBreadcrumbText(input?.missionId, 'The breadcrumb mission', 800),
+        removalId: projectBreadcrumbText(input?.removalId, 'The breadcrumb removal', 200),
+      })],
       ['createMission', (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.createMission,
         projectMissionCreateForIpc(input),

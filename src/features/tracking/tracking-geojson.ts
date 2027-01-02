@@ -133,6 +133,7 @@ export function createTrackingFeatureCollectionDataKey(
     getObjectIdentityToken(snapshot.breadcrumbs),
     JSON.stringify(snapshot.gpsJumpDeviceIds),
     snapshot.trailBoundaries?.key,
+    snapshot.removedTrails ? getObjectIdentityToken(snapshot.removedTrails) : '',
     snapshot.trailDayFilter ? getObjectIdentityToken(snapshot.trailDayFilter) : '',
     !!snapshot.trailBoundariesPending,
     gapThresholdMs,
@@ -225,6 +226,12 @@ export function createBreadcrumbFeatureCollection(
   // Missing mission lists can hide a deliberate break even between nearby
   // fixes. Current markers and exact dots are independent of these lines.
   if (snapshot.trailBoundariesPending) return { type: 'FeatureCollection', features: [] }
+  const removed = snapshot.removedTrails
+  if (removed) {
+    // The matching line breaks are already part of the trail boundaries.
+    const breadcrumbs = removed.draw(snapshot.breadcrumbs)
+    return createBreadcrumbFeatureCollection({ ...snapshot, breadcrumbs, removedTrails: null }, gapThresholdMs, style)
+  }
   const filter = snapshot.trailDayFilter
   if (filter) {
     // Keep the input identity for the geometry cache across unchanged polls.
@@ -262,7 +269,8 @@ export function createBreadcrumbFeatureCollection(
   const features: GeoJsonTrailFeature[] = []
 
   for (const [deviceId, breadcrumbs] of breadcrumbsByDevice.entries()) {
-    const segments = createTrailPath(breadcrumbs, snapshot.trailBoundaries?.(deviceId), gapThresholdMs)
+    const segments = createTrailPath(breadcrumbs, snapshot.trailBoundaries?.(deviceId), gapThresholdMs,
+      snapshot.trailBoundaries?.removedAt?.(deviceId))
     for (const [segmentIndex, { coordinates, gap }] of segments.entries()) {
       const first = coordinates[0]
       if (first === undefined) {
