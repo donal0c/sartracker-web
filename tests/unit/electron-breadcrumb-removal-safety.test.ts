@@ -10,7 +10,7 @@ import { createTrailPath } from '../../shared/trail-path.mjs'
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs')
-const { enableBreadcrumbRemovalDisplay, prepareBreadcrumbFilter, readBreadcrumbRemovals, replayRemovalLimitations } = require('../../electron/breadcrumb-removals.cjs')
+const { enableBreadcrumbRemovalDisplay, prepareBreadcrumbFilter, readBreadcrumbRemovals, readRemovalUndo, replayRemovalLimitations } = require('../../electron/breadcrumb-removals.cjs')
 const { readMissionReplayState } = require('../../electron/mission-replay-query.cjs')
 const { readTrailBoundaries } = require('../../electron/trail-boundaries.cjs')
 
@@ -318,7 +318,11 @@ describe('long missions', () => {
     raw(databasePath, db => {
       for (const other of [null, 'idx_mission_events_replay']) {
         if (other !== null) db.prepare(`DROP INDEX ${other}`).run()
-        const plans = plansOf(db, () => expect(readBreadcrumbRemovals(db, missionId).hiddenCount).toBe(1))
+        const plans = plansOf(db, () => {
+          expect(readBreadcrumbRemovals(db, missionId).hiddenCount).toBe(1)
+          // What two admins are shown before an undo takes the same direct route.
+          expect(readRemovalUndo(db, { missionId, removalId })).toMatchObject({ positionCount: 1, summaryMatches: true })
+        })
         expect(plans.length).toBeGreaterThan(1)
         for (const plan of plans) expect(plan).toMatch(DIRECT)
       }

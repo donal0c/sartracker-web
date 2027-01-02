@@ -287,6 +287,17 @@ describe('Electron coverage query', () => {
     expect(result.chunks.map((chunk) => chunk.exactCount)).toEqual([2, 1, 0, 0, 0, 0])
   })
 
+  it('never calls a search finished without some history complete, even with no download left to say so [DON-220]', () => {
+    seedMissionModel(database)
+    const incomplete = () => [
+      readCoverageManifestSnapshot(database, { missionId: 'mission-1' }).backfillIncomplete,
+      readCoverageClaimSnapshot(database, { missionId: 'mission-1', selectedKeys: [] }).blockers.includes('backfill_incomplete'),
+    ]
+    expect(incomplete()).toEqual([false, false])
+    database.exec("INSERT INTO mission_events (id, mission_id) VALUES ('mission-lost-history:mission-1', 'mission-1')")
+    expect(incomplete()).toEqual([true, true])
+  })
+
   it('evaluates a claim from ledger metadata without exact mission enumeration', () => {
     seedMissionModel(database)
     database.exec(`
@@ -469,7 +480,6 @@ function createSchema(database: Database): void {
       id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, label TEXT NOT NULL DEFAULT 'Outing',
       started_at TEXT NOT NULL, ended_at TEXT
     );
-    CREATE TABLE mission_events (id TEXT PRIMARY KEY, mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
     CREATE TABLE positions (
       id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, device_id TEXT NOT NULL,
       source_position_id TEXT, timestamp TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,
@@ -507,6 +517,7 @@ function createSchema(database: Database): void {
     CREATE TABLE participant_backfill_checkpoints (
       mission_id TEXT NOT NULL, completed INTEGER NOT NULL
     );
+    CREATE TABLE mission_events (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, event_type TEXT, timestamp TEXT, details_json TEXT);
   `)
 }
 

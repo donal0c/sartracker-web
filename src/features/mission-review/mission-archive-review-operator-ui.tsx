@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 
 import type { MissionArchiveInfo } from '../../infrastructure/mission-store/tauri-mission-store'
+import { AdminApprovalRefused } from '../admin-sign-off/admin-approval'
 import { PHOTO_RECORDS_CONFLICT_GUIDANCE, missionStorageLabel } from '../mission/mission-archive-error'
 import {
   archiveReviewAvailability,
@@ -24,7 +25,6 @@ export type MissionArchiveReviewControlProps = {
   readonly onRequestVerification: (archive: MissionArchiveInfo) => void
   readonly onRequestCleanup: (mission: MissionArchiveReviewTimelineEntry['mission']) => void
   readonly onRestoreForCorrection: (input: {
-    readonly admin_name: string
     readonly reason: string
   }) => Promise<void>
 }
@@ -146,7 +146,6 @@ export function MissionArchiveReviewControl(props: MissionArchiveReviewControlPr
   const [submitting, setSubmitting] = useState(false)
   const [correctionDraft, setCorrectionDraft] = useState({
     key: null as string | null,
-    admin: '',
     reason: '',
   })
   const [restoring, setRestoring] = useState(false)
@@ -155,7 +154,6 @@ export function MissionArchiveReviewControl(props: MissionArchiveReviewControlPr
   const correctionSessionKey = props.activeSession === null
     ? null
     : `${props.activeSession.sessionId}\0${props.activeSession.archiveId}\0${props.activeSession.missionId}`
-  const correctionAdmin = correctionDraft.key === correctionSessionKey ? correctionDraft.admin : ''
   const correctionReason = correctionDraft.key === correctionSessionKey ? correctionDraft.reason : ''
   const sessionSafeError = sessionFailure?.key === correctionSessionKey ? sessionFailure.message : null
 
@@ -193,21 +191,8 @@ export function MissionArchiveReviewControl(props: MissionArchiveReviewControlPr
             <p className="mt-2 text-xs leading-relaxed text-amber-100/80">
               Need to correct the mission? Restore the verified snapshot into a new live revision.
               Earlier archive bytes remain unchanged and the action is recorded.
+              Two admins must approve next, each with their own passphrase.
             </p>
-            <label className="mt-3 block text-[11px] font-bold uppercase tracking-wider text-stone-400">
-              Authorizing admin
-              <input
-                autoComplete="off"
-                className="mt-1 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm font-normal normal-case tracking-normal text-stone-100"
-                data-testid="archive-review-correction-admin"
-                onChange={(event) => setCorrectionDraft({
-                  key: correctionSessionKey,
-                  admin: event.target.value,
-                  reason: correctionReason,
-                })}
-                value={correctionAdmin}
-              />
-            </label>
             <label className="mt-3 block text-[11px] font-bold uppercase tracking-wider text-stone-400">
               Correction reason
               <input
@@ -215,7 +200,6 @@ export function MissionArchiveReviewControl(props: MissionArchiveReviewControlPr
                 data-testid="archive-review-correction-reason"
                 onChange={(event) => setCorrectionDraft({
                   key: correctionSessionKey,
-                  admin: correctionAdmin,
                   reason: event.target.value,
                 })}
                 value={correctionReason}
@@ -224,16 +208,15 @@ export function MissionArchiveReviewControl(props: MissionArchiveReviewControlPr
             <button
               className="mt-3 rounded-lg border border-rose-300/60 bg-rose-300/10 px-3 py-2 text-xs font-bold text-rose-100 disabled:opacity-50"
               data-testid="archive-review-restore-correction"
-              disabled={props.phase === 'closing' || restoring
-                || correctionAdmin.trim() === '' || correctionReason.trim() === ''}
+              disabled={props.phase === 'closing' || restoring || correctionReason.trim() === ''}
               onClick={() => {
                 setRestoring(true)
                 setSessionFailure(null)
                 void props.onRestoreForCorrection({
-                  admin_name: correctionAdmin.trim(),
                   reason: correctionReason.trim(),
-                }).catch(() => setSessionFailure({
-                  key: correctionSessionKey, message: 'Archive correction restore failed safely.',
+                }).catch((error: unknown) => setSessionFailure({
+                  key: correctionSessionKey,
+                  message: error instanceof AdminApprovalRefused ? error.message : 'Archive correction restore failed safely.',
                 }))
                   .finally(() => setRestoring(false))
               }}

@@ -5,14 +5,18 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { withTwoAdmins } from './helpers/two-admin-approval'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
-const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+const { createElectronMissionStore: openMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (
     options: Readonly<Record<string, unknown>>,
   ) => ElectronMissionStore
 }
+
+/** Every later call is one that two synthetic admins approved; who may change a closed search is tested elsewhere [DON-220]. */
+const createElectronMissionStore: typeof openMissionStore = (options) => withTwoAdmins(openMissionStore(options))
 
 type ArchiveWorkerOperation = Promise<Readonly<Record<string, unknown>>> & {
   readonly workerExited: Promise<void>

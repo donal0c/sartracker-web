@@ -246,7 +246,6 @@ const ARCHIVE_IPC_LIMITS = Object.freeze({
   credential: 1_024,
   confirmation: 1_024,
   missionName: 1_024,
-  correctionAdmin: 160,
   correctionReason: 4_000,
   detail: 200,
 })
@@ -758,7 +757,7 @@ function projectArchiveCreateForIpc(missionId, custody) {
 /** Projects the bounded administrative correction unlock request before IPC. */
 function projectArchiveCorrectionUnlockForIpc(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)
-    || Object.keys(input).sort().join(',') !== 'admin_name,mission_id,reason') {
+    || Object.keys(input).sort().join(',') !== 'mission_id,reason') {
     throw new Error('Mission correction unlock input is invalid.')
   }
   const reason = input.reason
@@ -768,19 +767,12 @@ function projectArchiveCorrectionUnlockForIpc(input) {
     || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(reason)) {
     throw new Error('Mission correction reason is invalid.')
   }
-  const adminName = projectArchiveString(
-    input.admin_name,
-    'Mission correction authority',
-    ARCHIVE_IPC_LIMITS.correctionAdmin,
-  ).trim()
-  if (adminName === '') throw new Error('Mission correction authority is invalid.')
   return {
     mission_id: projectArchiveString(
       input.mission_id,
       'Mission correction mission identity',
       ARCHIVE_IPC_LIMITS.missionId,
     ),
-    admin_name: adminName,
     reason: reason.trim(),
   }
 }
@@ -788,12 +780,11 @@ function projectArchiveCorrectionUnlockForIpc(input) {
 /** Projects the sender-owned verified-session correction restore request. */
 function projectArchiveCorrectionRestoreForIpc(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)
-    || Object.keys(input).sort().join(',') !== 'admin_name,archiveId,mission_id,operationId,reason,sessionId') {
+    || Object.keys(input).sort().join(',') !== 'archiveId,mission_id,operationId,reason,sessionId') {
     throw new Error('Mission archive correction restore input is invalid.')
   }
   const unlock = projectArchiveCorrectionUnlockForIpc({
     mission_id: input.mission_id,
-    admin_name: input.admin_name,
     reason: input.reason,
   })
   return {
@@ -1380,6 +1371,9 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
   },
   settingsAccess(input) {
     return ipcRenderer.invoke('sartracker:settings-access', input)
+  },
+  adminAccess(input) {
+    return ipcRenderer.invoke('sartracker:admin-access', input)
   },
   temporaryTrackingLogin(input) {
     return input === undefined

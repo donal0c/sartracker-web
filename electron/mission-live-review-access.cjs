@@ -12,6 +12,7 @@ const {
   provesPreviousFolders,
   parseBoundedEventAuthority,
 } = require('./archive-correction-unlock-event.cjs')
+const { MAX_CORRECTION_REASON_BYTES } = require('./correction-reason-limit.cjs')
 const {
   deriveArchiveLifecycleEventId,
   readCurrentMissionFinalizationBoundary,
@@ -108,7 +109,7 @@ function readUnlockAuthority(event) {
     : ''
   const reason = typeof event.details.reason === 'string' ? event.details.reason.trim() : ''
   if (authority.length < 1 || Buffer.byteLength(authority, 'utf8') > 200
-    || reason.length < 1 || Buffer.byteLength(reason, 'utf8') > 4_000) return null
+    || reason.length < 1 || Buffer.byteLength(reason, 'utf8') > MAX_CORRECTION_REASON_BYTES) return null
   return Object.freeze({ authority, reason })
 }
 
@@ -239,7 +240,7 @@ function readArchiveSupplementProof(
     || supplement.previous_archive_id !== previousArchiveId
     || !Number.isSafeInteger(sequence) || sequence < 1
     || authority.length < 1 || Buffer.byteLength(authority, 'utf8') > 200
-    || reason.length < 1 || Buffer.byteLength(reason, 'utf8') > 4_000
+    || reason.length < 1 || Buffer.byteLength(reason, 'utf8') > MAX_CORRECTION_REASON_BYTES
     || !Number.isSafeInteger(requestEventRowid) || requestEventRowid < 1
     || !Number.isSafeInteger(finalizationEventRowid)
     || finalizationEventRowid <= requestEventRowid

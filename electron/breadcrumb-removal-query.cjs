@@ -7,7 +7,7 @@ const { hashFix, hashSourceId } = require('../shared/fix-identity.mjs')
 const { MAX_THINNED_SPACING_MS } = require('../shared/trail-path.mjs')
 const { thinAroundRemoved } = require('../shared/trail-shape.mjs')
 const {
-  createRemovalDigest, readBreadcrumbRemovals, readRemovalRevision, splitRemovalParts, visitRemovedFixes,
+  createRemovalDigest, readBreadcrumbRemovals, readRemovalContext, readRemovalRevision, splitRemovalParts, visitRemovedFixes,
 } = require('./breadcrumb-removals.cjs')
 const { isStrictTrackingTimestamp } = require('./tracking-timestamp.cjs')
 
@@ -105,7 +105,8 @@ function previewBreadcrumbRemoval(db, input) {
       xy: Float64Array.from(xy),
       record: {
         // Checked again when the removal is confirmed.
-        outlines: areas.map(({ id, outline }) => ({ id, outline })),
+        outlines: areas.map(({ id, name, outline }) => ({ id, name, outline })),
+        ...readRemovalContext(db, missionId, devices.map(({ deviceId }) => deviceId)),
         digest: digest.finish(), parts,
         selection: {
           mode: selection.mode,

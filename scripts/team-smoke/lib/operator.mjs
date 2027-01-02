@@ -77,6 +77,34 @@ export async function closeWorkspace(page) {
   await delay(500)
 }
 
+/** A synthetic admin for smoke profiles only. */
+export const SMOKE_ADMIN = { name: 'Smoke Admin', passphrase: 'synthetic smoke admin phrase' }
+
+/**
+ * Protects Settings and sets up one synthetic admin, with Settings already open
+ * at Mission defaults, as a team lead and an admin would at the computer.
+ */
+export async function setUpSmokeAdmin(page) {
+  const t = (id) => page.getByTestId(id)
+  const settingsPassphrase = 'synthetic smoke settings phrase'
+  await t('settings-access-setup').click()
+  await t('settings-access-new').fill(settingsPassphrase)
+  await t('settings-access-repeat').fill(settingsPassphrase)
+  await t('settings-access-submit').click()
+  await t('settings-access-code-again').fill((await t('settings-access-code').innerText()).trim())
+  await t('settings-access-submit').click()
+  await t('settings-access-lock').waitFor()
+  await t('admin-sign-off-add').click()
+  await t('admin-sign-off-name').fill(SMOKE_ADMIN.name)
+  await t('admin-sign-off-submit').click()
+  await t('admin-sign-off-new').fill(SMOKE_ADMIN.passphrase)
+  await t('admin-sign-off-repeat').fill(SMOKE_ADMIN.passphrase)
+  await t('admin-sign-off-submit').click()
+  await t('admin-sign-off-code-again').fill((await t('admin-sign-off-code').innerText()).trim())
+  await t('admin-sign-off-submit').click()
+  await t('admin-sign-off-list').getByText(SMOKE_ADMIN.name, { exact: true }).waitFor()
+}
+
 /**
  * Starts a mission and adds the named devices as participants after Start,
  * each with history from now (the add time).

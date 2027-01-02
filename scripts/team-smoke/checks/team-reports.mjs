@@ -2,8 +2,8 @@
  * Packaged checks for team-facing issues that previously had only browser or
  * unit coverage (release-checklist register, 30 September 2026).
  *
- * - DON-281: after crashes, Archive & Lock with an empty Admin Roster must
- *   complete, routing through Settings when an evidence-loss acknowledgement
+ * - DON-281: after crashes, Archive & Lock with no admin set up must
+ *   complete, routing through Settings and one admin's signature when an evidence-loss acknowledgement
  *   is required (13.4's "Read first" issue).
  * - DON-338 / SAR-FIELD-002: on a seeded field-scale mission (over 10,000
  *   fixes on one device; 34 devices), Breadcrumb dots and Earlier must leave
@@ -28,7 +28,7 @@ import { disclosesLongTrailError, placeLongTrail } from '../lib/long-trail.mjs'
 import { FIELD_SHAPE_MISSION_NAME, generateMissionStoreFixture } from '../../../build/seed-mission-store-runtime.js'
 import { delay, launchApp } from '../lib/app.mjs'
 import { startMockTraccar } from '../lib/mock-traccar.mjs'
-import { archiveMission, bodyText, closeWorkspace, connectProvider, finishMission, openSettingsSection, resumeIfPrompted, startMission } from '../lib/operator.mjs'
+import { SMOKE_ADMIN, archiveMission, bodyText, closeWorkspace, connectProvider, finishMission, openSettingsSection, resumeIfPrompted, setUpSmokeAdmin, startMission } from '../lib/operator.mjs'
 import { describeMapNotDrawn, waitForMapDrawn } from '../lib/map-ready.mjs'
 import { expectProduct, NotTested } from '../lib/results.mjs'
 import { STORE_FILE, withStore } from '../lib/store.mjs'
@@ -209,25 +209,28 @@ export default [
       let route = 'no evidence-loss acknowledgement was required'
       if (needsAck) {
         await app.shot('evidence-loss-dialog')
-        const emptyNotice = dialog.getByTestId('admin-roster-empty-notice')
-        expectProduct(await emptyNotice.isVisible().catch(() => false),
-          `Evidence-loss acknowledgement with no Admin Roster gave no route to Settings: ${(await dialog.innerText()).slice(0, 200)}`)
+        const emptyNotice = dialog.getByTestId('admin-not-set-up')
+        expectProduct(await emptyNotice.waitFor({ timeout: 10_000 }).then(() => true, () => false),
+          `Evidence-loss acknowledgement with no admin set up gave no route to Settings: ${(await dialog.innerText()).slice(0, 200)}`)
         await t('mission-evidence-loss-reason').fill('Crashes during the release smoke.')
-        await emptyNotice.getByTestId('admin-roster-open-settings').click()
-        await t('settings-admin-roster').fill('Smoke Admin')
-        await t('settings-save').click()
+        await emptyNotice.getByTestId('admin-not-set-up-action').click()
+        await setUpSmokeAdmin(app.page)
+        await closeWorkspace(app.page)
         await dialog.waitFor({ timeout: 20_000 })
         await t('mission-evidence-loss-confirm').click()
+        await t('admin-approval-admin').selectOption({ label: SMOKE_ADMIN.name })
+        await t('admin-approval-passphrase').fill(SMOKE_ADMIN.passphrase)
+        await t('admin-approval-submit').click()
         await dialog.waitFor({ state: 'hidden', timeout: 20_000 })
         await archiveMission(app.page)
-        route = 'the empty Admin Roster routed through Settings and back, then the acknowledgement was accepted'
+        route = 'with no admin set up it led through Settings and back, then one admin signed the acknowledgement'
       }
       const archived = await app.page.getByText(/Mission archived to/).first()
         .waitFor({ timeout: 180_000 }).then(() => true, () => false)
       await app.shot('archived')
-      expectProduct(archived, `Archive did not complete after crashes with an empty Admin Roster (DON-281): ${(await bodyText(app.page)).slice(0, 200)}`)
+      expectProduct(archived, `Archive did not complete after crashes with no admin set up (DON-281): ${(await bodyText(app.page)).slice(0, 200)}`)
       await app.stop()
-      return `After a renderer crash and a SIGKILL with an empty Admin Roster, Archive & Lock completed; ${route} [DON-281].`
+      return `After a renderer crash and a SIGKILL with no admin set up, Archive & Lock completed; ${route} [DON-281].`
     },
   },
   {

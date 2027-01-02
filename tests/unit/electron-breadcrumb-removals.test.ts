@@ -218,7 +218,8 @@ describe('reversible breadcrumb removal', () => {
     const preview = await store.previewBreadcrumbRemoval({ missionId, mode: 'inside_areas', areaIds: [area.id] })
     await store.finishMission(missionId)
     await expect(store.confirmBreadcrumbRemoval({ missionId, token: preview.token, reason: 'x' })).rejects.toThrow(/finished mission/u)
-    await expect(store.previewBreadcrumbRemoval(outside(missionId, area.id))).rejects.toThrow(/finished mission/u)
+    // A preview writes nothing, so it needs no approval.
+    await expect(store.previewBreadcrumbRemoval(outside(missionId, area.id))).resolves.toMatchObject({ missionId })
     await expect(store.restoreBreadcrumbRemoval({ missionId, removalId: removed.removalId })).rejects.toThrow(/finished mission/u)
   })
 

@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto')
+const { lostHistoryEventId } = require('./lost-history.cjs')
 const { findCoverageHistoryGap } = require('./coverage-history-completeness.cjs')
 
 const { compareStringsByCodeUnit } = require('./deterministic-string-order.cjs')
@@ -126,9 +127,7 @@ function readCoverageManifestSnapshot(database, input) {
   const pendingInvalidationMetrics = database.prepare(`SELECT COUNT(*) AS count
     FROM coverage_invalidations WHERE mission_id = ? AND drained_at IS NULL`)
     .get(input.missionId)
-  const backfillIncomplete = database.prepare(`SELECT 1
-    FROM participant_backfill_checkpoints
-    WHERE mission_id = ? AND completed = 0 LIMIT 1`).get(input.missionId) !== undefined
+  const backfillIncomplete = isBackfillIncomplete(database, input.missionId)
   const outings = database.prepare(`SELECT id, label, started_at, ended_at
     FROM outings WHERE mission_id = ? ORDER BY started_at ASC, id ASC`)
     .all(input.missionId)
@@ -184,15 +183,25 @@ function readCoverageManifestSnapshot(database, input) {
   }
 }
 
+/**
+ * True while participant history is unfinished, and for good once a search was
+ * finished without some of it. Archives leave the unfinished downloads out, so
+ * after a restore only that permanent record still says so [DON-220].
+ */
+function isBackfillIncomplete(database, missionId) {
+  return database.prepare(`SELECT 1
+    FROM participant_backfill_checkpoints
+    WHERE mission_id = ? AND completed = 0 LIMIT 1`).get(missionId) !== undefined
+    || database.prepare('SELECT 1 FROM mission_events WHERE id = ? AND mission_id = ?').get(lostHistoryEventId(missionId), missionId) !== undefined
+}
+
 /** Evaluates database readiness from bounded ledger and scope metadata only. */
 function readCoverageClaimSnapshot(database, input) {
   const mission = database.prepare(`SELECT change_seq, enumerated
     FROM coverage_missions WHERE mission_id = ?`).get(input.missionId)
   const pendingInvalidation = database.prepare(`SELECT 1 FROM coverage_invalidations
     WHERE mission_id = ? AND drained_at IS NULL LIMIT 1`).get(input.missionId) !== undefined
-  const backfillIncomplete = database.prepare(`SELECT 1
-    FROM participant_backfill_checkpoints
-    WHERE mission_id = ? AND completed = 0 LIMIT 1`).get(input.missionId) !== undefined
+  const backfillIncomplete = isBackfillIncomplete(database, input.missionId)
   const allowedKeys = new Set(readCoverageInventory(database, input.missionId).map((chunk) =>
     createChunkMapKey(chunk.device_id, chunk.period_kind, chunk.period_id)))
   const readChunk = database.prepare(`SELECT content_rev, built_rev FROM coverage_chunks

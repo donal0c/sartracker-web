@@ -4,30 +4,43 @@ const { createHash, randomUUID } = require('node:crypto')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 
+const { isVerifier } = require('./access-secret.cjs')
 const { removeFileDurably, syncDirectoryDurably, writeFileDurably } = require('./durable-file.cjs')
 
-const COPY_NAMES = Object.freeze(['settings-access.json', 'settings-access.backup.json'])
-// Written last. It outlives the loss of both copies, so lost protection is
-// never mistaken for protection that was never set up, and it names the newest
-// generation, so an older copy cannot bring back a spent recovery code.
-const ENROLLED_NAME = 'settings-access.enrolled.json'
 const RECORD_VERSION = 1
+// One queue for each set of files, however many stores were opened on it, so
+// two of them cannot both decide that the same change is still the newest.
+const queues = new Map()
 
 /**
  * Keeps the local settings-protection record in two private copies. Only
  * salted hashes are stored, never a passphrase or recovery code [DON-219].
- *
- * @param {{ userDataPath: string, now?: () => Date }} options
  */
-function createSettingsAccessStore({ userDataPath, now = () => new Date() }) {
-  const copies = COPY_NAMES.map((name) => path.join(userDataPath, name))
-  const enrolled = path.join(userDataPath, ENROLLED_NAME)
-  let tail = Promise.resolve()
+function createSettingsAccessStore({ userDataPath, now }) {
+  return createAccessStore({ userDataPath, now, baseName: 'settings-access', isRecord: isAccessRecord })
+}
+
+/**
+ * Keeps one record of salted hashes in two private copies and a marker, all
+ * named after `baseName`. `isRecord` decides whether a stored record is intact.
+ *
+ * @param {{ userDataPath: string, baseName: string, isRecord: (record: unknown) => boolean, now?: () => Date }} options
+ */
+function createAccessStore({ userDataPath, baseName, isRecord, now = () => new Date() }) {
+  const copies = [`${baseName}.json`, `${baseName}.backup.json`].map((name) => path.join(userDataPath, name))
+  // Written last. It outlives the loss of both copies, so lost protection is
+  // never mistaken for protection that was never set up, and it names the newest
+  // generation, so an older copy cannot bring back a spent recovery code.
+  const enrolled = path.join(userDataPath, `${baseName}.enrolled.json`)
 
   /** Reads and writes take turns, so a repair can never undo a newer change. */
   function exclusive(task) {
-    const operation = tail.then(task)
-    tail = operation.catch(() => undefined)
+    const key = path.resolve(enrolled)
+    const operation = (queues.get(key) ?? Promise.resolve()).then(task)
+    const settled = operation.catch(() => undefined).then(() => {
+      if (queues.get(key) === settled) queues.delete(key)
+    })
+    queues.set(key, settled)
     return operation
   }
 
@@ -38,7 +51,7 @@ function createSettingsAccessStore({ userDataPath, now = () => new Date() }) {
   async function inspect() {
     const [first, second, marker] = await Promise.all([...copies, enrolled].map(readSealed))
     if ([first, second, marker].every((entry) => entry.state === 'missing')) return { state: 'unconfigured' }
-    const intact = [first, second].filter((entry) => entry.state === 'ok' && isAccessRecord(entry.record))
+    const intact = [first, second].filter((entry) => entry.state === 'ok' && isRecord(entry.record))
     intact.sort((a, b) => b.record.generation - a.record.generation)
     const [best, other] = intact
     const conflicting = best !== undefined && other !== undefined && (
@@ -70,13 +83,23 @@ function createSettingsAccessStore({ userDataPath, now = () => new Date() }) {
    * The old spare copy is retired first, so once the change has happened no
    * file holding the spent passphrase or recovery code is left to come back.
    *
-   * @returns {Promise<{ committed: boolean, healthy: boolean }>}
+   * `refuse` is asked with the files held, before anything is touched, and
+   * `stillWanted` again just before the commit point. Either can stop the
+   * change with the stored record as it was.
+   *
+   * @param {number} expectedGeneration
+   * @param {object} record
+   * @param {{ refuse?: () => Promise<string | null>, stillWanted?: () => string | null }} [checks]
+   * @returns {Promise<{ committed: boolean, healthy: boolean, damaged?: boolean, refusal?: string }>}
    */
-  function replace(expectedGeneration, record) {
+  function replace(expectedGeneration, record, { refuse = async () => null, stillWanted = () => null } = {}) {
     return exclusive(async () => {
       const found = await inspect()
-      const current = found.state === 'unconfigured' ? 0 : found.record?.generation
+      if (found.state === 'damaged') return { committed: false, healthy: false, damaged: true }
+      const current = found.state === 'unconfigured' ? 0 : found.record.generation
       if (current !== expectedGeneration) return { committed: false, healthy: false }
+      const refusal = await refuse() ?? stillWanted()
+      if (refusal !== null) return { committed: false, healthy: false, refusal }
       const contents = seal(record)
       if (found.state === 'configured') {
         // The only remaining copy must be the proven one before the spare goes.
@@ -86,6 +109,11 @@ function createSettingsAccessStore({ userDataPath, now = () => new Date() }) {
         }
         await keepDamaged(copies[1], found.entries[1])
         await removeFileDurably(copies[1])
+        const late = stillWanted()
+        if (late !== null) {
+          await publishCopies(found.record, [{ state: 'ok', seal: sealOf(found.record) }, undefined, found.entries[2]])
+          return { committed: false, healthy: false, refusal: late }
+        }
       }
       try {
         await writeFileDurably(copies[0], contents)
@@ -160,10 +188,9 @@ async function readSealed(filePath) {
 
 /** Accepts only the exact stored shape; anything else is damage, not a default. */
 function isAccessRecord(record) {
-  const verifier = (value) => /^[0-9a-f]{64}$/u.test(value?.salt) && /^[0-9a-f]{64}$/u.test(value?.hash)
   return typeof record?.enrollmentId === 'string' && record.enrollmentId !== ''
     && Number.isSafeInteger(record.generation) && record.generation >= 1
-    && verifier(record.passphrase) && verifier(record.recovery) && Array.isArray(record.history)
+    && isVerifier(record.passphrase) && isVerifier(record.recovery) && Array.isArray(record.history)
 }
 
-module.exports = { createSettingsAccessStore }
+module.exports = { createAccessStore, createSettingsAccessStore }

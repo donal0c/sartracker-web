@@ -255,17 +255,19 @@ describe('SettingsWorkspace', () => {
       expect(document.querySelector('[data-testid="settings-blocking-errors"]')?.textContent).toContain('Weather links')
     })
 
-    it('opens on Mission defaults with the admin roster focused when asked', async () => {
+    it('opens on Mission defaults at admin sign-off when asked', async () => {
       const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
-      arrangeDefaults()
-      const scrollIntoView = vi.fn()
-      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
-      render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn(), focusTarget: 'admin-roster' }))
-      const adminRoster = await waitForTextArea('[data-testid="settings-admin-roster"]')
-      expect(document.activeElement).toBe(adminRoster)
-      expect(getButton('[data-testid="settings-section-mission-defaults"]').getAttribute('aria-current')).toBe('page')
-      expect(scrollIntoView).toHaveBeenCalled()
-      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+      const { setBrowserAdminAccess } = await import('../../src/features/admin-sign-off/admin-approval')
+      setBrowserAdminAccess(async () => ({ code: 'done', state: 'unconfigured', ready: false, copyWarning: false, admins: [] }))
+      try {
+        arrangeDefaults()
+        render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn(), focusTarget: 'admin-sign-off' }))
+        await waitForTextArea('[data-testid="settings-admin-roster"]')
+        expect(getButton('[data-testid="settings-section-mission-defaults"]').getAttribute('aria-current')).toBe('page')
+        await vi.waitFor(() => expect(document.activeElement?.textContent).toContain('dmin sign-off'))
+      } finally {
+        setBrowserAdminAccess(null)
+      }
     })
   })
 

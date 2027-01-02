@@ -7,6 +7,7 @@ const { createHash } = require('node:crypto')
 const Database = require('better-sqlite3')
 const { enumerateArchiveAttachments } = require('./archive-attachments.cjs')
 const { canonicalJson } = require('./archive-container.cjs')
+const { MAX_CORRECTION_REASON_BYTES } = require('./correction-reason-limit.cjs')
 const {
   ARCHIVE_INVENTORY_VERSION,
   ARCHIVE_TABLE_INVENTORY,
@@ -628,7 +629,7 @@ function assertFinalizationProjection(input) {
     || supplement.authority.length > 200
     || typeof supplement.reason !== 'string'
     || supplement.reason.length < 1
-    || supplement.reason.length > 2_000
+    || Buffer.byteLength(supplement.reason, 'utf8') > MAX_CORRECTION_REASON_BYTES
     || input.previousArchiveId === null
     || typeof input.previousArchiveId !== 'string'
     || input.previousArchiveId.length < 1

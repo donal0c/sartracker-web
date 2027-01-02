@@ -12,6 +12,7 @@
  * LIFE-SAFETY CRITICAL: Mission timers drive search coordination. If the elapsed
  * or active search timers display incorrectly, teams may miscalculate search windows.
  */
+import { setUpTwoAdmins } from '../helpers/admin-approval'
 import { expect, test, type Page } from '@playwright/test'
 import { openMissionSections } from '../helpers/mission-sections'
 import { openMissionPanel } from '../helpers/workspace-panels'
@@ -388,15 +389,7 @@ Report PASS or FAIL for each item, then an overall PASS/FAIL.`,
   })
 
   test('known evidence loss acknowledgement stays explicit and cannot imply Complete', async ({ page }) => {
-    await page.evaluate(() => {
-      window.localStorage.setItem(
-        'sartracker:browser-settings',
-        JSON.stringify({ missionDefaults: { adminRoster: ['Ops Lead'] } }),
-      )
-    })
-    await page.reload()
-    await page.getByTestId('app-title').waitFor({ state: 'visible', timeout: 15_000 })
-    await page.waitForSelector('canvas', { timeout: 20_000 })
+    await setUpTwoAdmins(page)
     await startMission(page, 'Evidence Gap Visual')
     const missionId = await page.evaluate(
       () => window.__SARTRACKER_BROWSER_HARNESS__?.readState().currentMissionId ?? null,
@@ -418,14 +411,14 @@ Report PASS or FAIL for each item, then an overall PASS/FAIL.`,
 1. The heading must clearly say "ACKNOWLEDGE KNOWN EVIDENCE LOSS".
 2. The warning must explicitly say the action does not restore missing evidence.
 3. The warning must explicitly say Complete or 100% is never permitted.
-4. An Admin Identity selector and an Evidence Loss Record text area must be visible.
+4. An Evidence Loss Record text area must be visible, and the text must say that one admin signs with their own passphrase next.
 5. The primary action must say "Record Gap & Allow Archive", making archive closure distinct from evidence completeness.
 6. The card must have unmistakable critical/warning styling and a Cancel action.
 Report PASS or FAIL for each item, then an overall PASS/FAIL.`,
       playwrightAssertions: [
         'evidence-loss acknowledgement dialog is visible',
         'dialog says it never permits Complete or 100%',
-        'admin selector and evidence-loss record are visible',
+        'evidence-loss record is visible',
       ],
     })
   })

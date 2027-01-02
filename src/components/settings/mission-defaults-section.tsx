@@ -1,5 +1,3 @@
-import type { Ref } from 'react'
-
 import type { AppSettingsDraft } from '../../features/settings/settings-types'
 import { normalizeRosterInput } from '../../features/settings/settings-validation'
 import {
@@ -22,7 +20,6 @@ type MissionDefaultsSectionProps = {
   readonly onCoordinatorRosterTextChange: (value: string) => void
   readonly adminRosterText: string
   readonly onAdminRosterTextChange: (value: string) => void
-  readonly adminRosterFieldRef: Ref<HTMLTextAreaElement>
 }
 
 /**
@@ -37,13 +34,12 @@ export function MissionDefaultsSection({
   onCoordinatorRosterTextChange,
   adminRosterText,
   onAdminRosterTextChange,
-  adminRosterFieldRef,
 }: MissionDefaultsSectionProps) {
   return (
     <>
       <SettingsGroup
         title="Rosters"
-        description="Names offered when a mission starts, and who can approve governance decisions. One name per line."
+        description="Names offered when a mission starts and when an evidence gap is recorded. They do not approve changes to closed searches. One name per line."
         testId="settings-rosters"
       >
         <TextAreaField
@@ -62,8 +58,7 @@ export function MissionDefaultsSection({
           }}
         />
         <TextAreaField
-          ref={adminRosterFieldRef}
-          label="Admin roster"
+          label="Admin roster (a list of names only; it lets nobody sign anything off)"
           testId="settings-admin-roster"
           value={adminRosterText}
           onChange={(value) => {

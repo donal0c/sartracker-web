@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { withTwoAdmins } from './helpers/two-admin-approval'
 
 const require = createRequire(import.meta.url)
 const nativeFs = require('node:fs') as typeof import('node:fs')
@@ -57,10 +58,10 @@ const temporaryDirectories = new Set<string>()
 
 /** Uses the real correction utility modules through a test-only Node IPC adapter. */
 function createElectronMissionStore(input: Readonly<Record<string, unknown>>) {
-  return createElectronMissionStoreWithoutUtility({
+  return withTwoAdmins(createElectronMissionStoreWithoutUtility({
     ...input,
     createArchiveCorrectionUtilityProcess: createNodeUtilityProcess,
-  })
+  }))
 }
 
 /** Emulates Electron UtilityProcess without adding a production child-process fallback. */
@@ -1982,6 +1983,10 @@ describe('archived mission correction rehydration', () => {
           .toMatch(/^correction-[0-9a-f-]+-field-[0-9a-f]+\.jpg$/u)
         expect(readFileSync(restored.attachment_path)).toEqual(attachmentBytes)
         const unlock = liveDb.prepare("SELECT details_json FROM mission_events WHERE mission_id = ? AND event_type = 'mission_unlocked' ORDER BY rowid DESC LIMIT 1").get(mission.id)
+        expect(JSON.parse(unlock.details_json)).toMatchObject({
+          admin_name: 'Duty Admin', approval_rule: 'two_admins',
+          approvals: [{ admin_name: 'Duty Admin' }, { admin_name: 'Second Admin' }],
+        })
         const relocations = JSON.parse(unlock.details_json).attachment_reference_relocations
         expect(relocations).toHaveLength(references.length)
         expect(relocations).toContainEqual(expect.objectContaining({
@@ -2019,7 +2024,7 @@ describe('archived mission correction rehydration', () => {
     let releaseRecovery: (() => void) | undefined
     let correctionExited = false
     const recoveries: boolean[] = []
-    const store = createElectronMissionStoreWithoutUtility({
+    const store = withTwoAdmins(createElectronMissionStoreWithoutUtility({
       userDataPath,
       readAdminRoster: async () => ['Duty Admin'],
       archiveCorrectionFaultInjection: { failAttachmentJournalRemoval: scenario === 'journal failure' },
@@ -2049,7 +2054,7 @@ describe('archived mission correction rehydration', () => {
         }
         return child
       },
-    })
+    }))
     const custody = {
       passphrase: 'Post Commit Restore 2026!',
       recoveryCode: 'AB234-CD567-EF789-GH234-JK567-MN789-PR234-ST567',

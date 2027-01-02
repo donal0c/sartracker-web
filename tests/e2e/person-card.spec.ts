@@ -196,6 +196,7 @@ test(`clock catch-up cannot refresh a position after ${scenario} on ${renderer} 
 
 test('a clock ahead of the laptop gets an amber explanation without an invented age [DON-386]', async ({ page }, testInfo) => {
   await page.goto('/?missionHarness=1')
+  await page.waitForFunction(() => window.__SARTRACKER_BROWSER_HARNESS__ !== undefined)
   await startMission(page, 'Clock check')
   await page.evaluate(async () => {
     const now = new Date().toISOString()

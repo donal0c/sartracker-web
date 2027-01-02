@@ -5,6 +5,15 @@ const { createHash, randomUUID } = require('node:crypto')
 const { readBoundedGpxSource } = require('./gpx-source-reader.cjs')
 const { createSavedGpxMapReader } = require('./gpx-saved-map.cjs')
 const { canTrustGpxStatFingerprint } = require('./gpx-watched-fingerprint.cjs')
+const { MAX_CORRECTION_REASON_BYTES } = require('./correction-reason-limit.cjs')
+const {
+  approvalEvidence, assertClosedEditApproved, recordClosedEditApproval, requireEvidenceLossApproval,
+  requireLostHistoryApproval, requireUnlockApproval,
+} = require('./closed-edit-authority.cjs')
+const {
+  LOST_HISTORY_EVENT, buildLostHistoryRecord, lostHistoryEventId, lostHistoryRecordFits,
+  readMissingHistory, readSavedLostHistory, stampMissingHistory,
+} = require('./lost-history.cjs')
 const { normalizeMarkerGridReference, retainMarkerGridReference } = require('../shared/marker-grid-reference.mjs')
 const { areaDays, dayAssociation } = require('../shared/day-items.mjs')
 const { verifyAircraftRecord, validAircraftHeading } = require('../shared/helicopter-record.mjs')
@@ -248,6 +257,12 @@ const MAX_SEARCH_OPERATION_ID_LENGTH = 200
 const MAX_SEARCH_OPERATION_LINK_COUNT = 200
 const MAX_SEARCH_OPERATION_SHORT_TEXT_LENGTH = 120
 const MAX_SEARCH_OPERATION_NOTES_LENGTH = 2_000
+// Room for the longest accepted name and reason (2,160 characters) at six bytes
+// each, the most JSON can need, so a saved acknowledgement is never ignored.
+const MAX_EVIDENCE_LOSS_ACKNOWLEDGEMENT_BYTES = 16 * 1024
+const CLOSED_EDIT_SUBJECTS = new Set([
+  'markers', 'drawings', 'helicopters', 'search_areas', 'search_assignments', 'search_passes', 'outings', 'gpx_track_imports',
+])
 const MAX_MARKER_TREATMENT_LOG_BYTES = 512 * 1_024
 const MAX_SEARCH_OPERATION_TIMESTAMP_LENGTH = 64
 const MAX_SEARCH_AREA_GEOMETRY_LENGTH = 512 * 1_024
@@ -1345,6 +1360,8 @@ function createElectronMissionStore(options) {
   })
   const outingStore = createOutingStore({
     db,
+    assertClosedEditApproved: (missionId) => assertFinishedMissionEditApproved(db, missionId),
+    recordClosedEditApproval: (missionId) => recordClosedEditApproval(db, missionId),
     faultInjection: options.outingFaultInjection ?? {},
     recordEvidenceVersion: (input) => {
       evidenceVersionStore.recordVersion(input)
@@ -1361,12 +1378,13 @@ function createElectronMissionStore(options) {
     databasePath,
     write: runCoverageMutation,
     workerPath: options.breadcrumbRemovalWorkerPath,
-    assertWritable: (missionId) => {
-      ensureWritableMission(db, missionId)
-      const mission = getMission(db, missionId)
-      if (mission.status === 'paused' && isOnRecoveryHold(db, mission)) {
-        throw new Error('This mission is waiting to be resumed after a restart. Resume it before changing breadcrumbs.')
-      }
+    assertWritable: (missionId, shown) => {
+      ensureWritableMission(db, missionId, shown)
+      assertBreadcrumbsNotOnHold(db, missionId)
+    },
+    assertPreviewable: (missionId) => {
+      assertMissionChangeCanBePrepared(db, missionId)
+      assertBreadcrumbsNotOnHold(db, missionId)
     },
     insertEvent: (missionId, eventType, timestamp, details) =>
       insertEventWithId(db, createRemovalEventId(missionId), missionId, eventType, timestamp, details),
@@ -2974,6 +2992,7 @@ function createElectronMissionStore(options) {
           breadcrumbCount: result.breadcrumbCount,
           correctionAuthorized: result.correctionAuthorized,
           ...(result.finishKnownAt === undefined ? {} : { finishKnownAt: result.finishKnownAt }),
+          ...(result.lostHistory === undefined ? {} : { lostHistory: result.lostHistory }),
         }
       } finally {
         if (
@@ -3075,7 +3094,6 @@ function createElectronMissionStore(options) {
       db,
       ingestAnomalyOutbox,
       input,
-      options.readAdminRoster,
       responsiveWriter,
     ),
     getIngestEvidenceHealth: async (missionId) => getIngestEvidenceHealth(
@@ -3310,9 +3328,14 @@ function createElectronMissionStore(options) {
     clearLayerCatalogMetadata: async (missionId) => clearLayerCatalogMetadata(db, missionId),
     patchLayerCatalogMetadata: async (input) => patchLayerCatalogMetadata(db, input),
     getMission: async (missionId) => getMission(db, missionId),
+    // Main-process only: the saved record that a proposed change is compared with.
+    readClosedEditSubject: async (table, id) => table === 'mission_participants' ? readParticipantName(db, id)
+      : table === 'breadcrumb_removal' ? breadcrumbRemovalStore.describeRemoval(id)
+      : table === 'breadcrumb_restore' ? breadcrumbRemovalStore.describeRestore(id)
+      : CLOSED_EDIT_SUBJECTS.has(table) ? db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) ?? null : null,
     getCommittedArchiveCorrection: async (input) => readCommittedArchiveCorrection(input),
     listMissions: async () => all(db, 'SELECT * FROM missions ORDER BY start_time DESC')
-      .map((mission) => projectMissionStorageState(db, mission)),
+      .map((mission) => withLostHistoryWarning(db, projectMissionStorageState(db, mission))),
     listMissionIdsAwaitingEvidenceClosure: async () => all(
       db,
       `SELECT id FROM missions
@@ -3453,19 +3476,43 @@ function createElectronMissionStore(options) {
     holdMissionForRecovery: async (missionId) =>
       transitionMission(db, missionId, 'active', 'paused', RECOVERY_HOLD_REASON),
     resumeRecoveredMission: async (missionId) => resumeRecoveredMission(db, missionId),
-    finishMission: async (missionId) =>
+    finishMission: async (missionId, lostHistory) =>
       enqueueAttachmentLifecycleOperation(missionId, () => {
         if (gpxMoves.unfinished(missionId)) {
-          throw new Error('GPX move incomplete. Open Manage area folders and resume or record it for manual recovery before finishing.')
+          throw new Error(GPX_MOVE_BLOCKS_FINISH)
         }
-        return finishMission(db, missionId)
+        if (lostHistory === undefined) return finishMission(db, missionId)
+        return readLostHistoryHealthBlocker(ingestAnomalyOutbox, missionId).then((blocker) => {
+          if (blocker !== null) throw new Error(blocker)
+          return finishMission(db, missionId, true)
+        })
       }),
+    // Main-process only. What an exceptional Finish would leave out, and anything else in its way.
+    readMissingHistory: async (missionId) => {
+      const mission = getMission(db, missionId)
+      if (mission.status !== 'active' && mission.status !== 'paused') throw new Error('This search is not running.')
+      const missing = readMissingHistory(db, missionId)
+      const settled = () => assertFinishNotBlocked(db, missionId, missing)
+      return {
+        missionName: mission.name, missing, stamp: stampMissingHistory(missing),
+        trackers: db.prepare('SELECT device_id, name FROM devices WHERE mission_id = ? ORDER BY device_id').all(missionId),
+        blocker: gpxMoves.unfinished(missionId) ? GPX_MOVE_BLOCKS_FINISH
+          : readErrorMessage(settled) ?? await readLostHistoryHealthBlocker(ingestAnomalyOutbox, missionId),
+      }
+    },
     finalizeMission: async (missionId, custody, operationContext) =>
       enqueueFinalize(missionId, custody, operationContext),
+    // Main-process only.
+    assertUnlockApproved: async (missionId, archiveId) => {
+      assertMissionCanBeReopened(db, missionId)
+      assertArchiveIsCurrentFinalization(db, missionId, archiveId)
+      await reconcileFinalizedMissionArchive(missionId)
+      assertCurrentFinalizedArchiveReviewable(db, missionId)
+      requireUnlockApproval(missionId, readLatestMissionFinalizedEpoch(db, missionId))
+    },
     unlockFinalizedMission: (input) => unlockFinalizedMission(
       db,
       input,
-      options.readAdminRoster,
       reconcileFinalizedMissionArchive,
       async (rehydrationInput) => {
         const admission = await acquireArchiveCorrectionAdmission(
@@ -3484,6 +3531,7 @@ function createElectronMissionStore(options) {
               operationId: rehydrationInput.operationId,
               finalizedEpoch: rehydrationInput.finalizedEpoch,
               adminName: rehydrationInput.adminName,
+              approval: rehydrationInput.approval,
               reason: rehydrationInput.reason,
               attachmentDirectory: rehydrationInput.attachmentDirectory,
               attachmentMappings: rehydrationInput.attachmentMappings,
@@ -6142,15 +6190,14 @@ function rendererEvidenceScopeReason(status) {
   return null
 }
 
-/** Records an authorized, permanent acceptance of one exact known evidence gap. */
-async function acknowledgeIngestEvidenceLoss(db, outbox, input, readAdminRoster, writer) {
+/** Records one admin's signed, permanent acceptance of one exact known evidence gap. A name alone is refused [DON-220]. */
+async function acknowledgeIngestEvidenceLoss(db, outbox, input, writer) {
   const missionId = typeof input?.mission_id === 'string' ? input.mission_id.trim() : ''
-  const adminName = typeof input?.admin_name === 'string' ? input.admin_name.trim() : ''
   const reason = typeof input?.reason === 'string' ? input.reason.trim() : ''
-  if (missionId === '' || adminName === '' || reason === '') {
-    throw new Error('Evidence-loss acknowledgement requires mission, admin, and reason.')
+  if (missionId === '' || reason === '') {
+    throw new Error('Evidence-loss acknowledgement requires mission and reason.')
   }
-  if (adminName.length > 160 || reason.length > 2_000) {
+  if (reason.length > 2_000) {
     throw new Error('Evidence-loss acknowledgement exceeds the bounded audit limit.')
   }
   const mission = getMission(db, missionId)
@@ -6158,27 +6205,16 @@ async function acknowledgeIngestEvidenceLoss(db, outbox, input, readAdminRoster,
     throw new Error('Evidence loss can be acknowledged only after the mission is finished.')
   }
   assertFinishedMissionBookkeepingAllowed(db, missionId)
-  const adminRoster = typeof readAdminRoster === 'function' ? await readAdminRoster() : []
-  assertFinishedMissionBookkeepingAllowed(db, missionId)
-  if (!adminRoster.map((value) => value.trim()).includes(adminName)) {
-    await writer.run(() => {
-      assertFinishedMissionBookkeepingAllowed(db, missionId)
-      insertEvent(db, missionId, 'mission_evidence_loss_acknowledgement_denied', now(), {
-        admin_name: adminName,
-        reason,
-        resulting_status: 'finished',
-      })
-    })
-    throw new Error('Selected admin is not authorized to acknowledge mission evidence loss.')
-  }
   const candidate = await outbox.readEvidenceLossAcknowledgementCandidate(missionId)
+  const approval = requireEvidenceLossApproval(missionId, candidate.token)
+  const adminName = approval.approvers[0].admin_name
   const timestamp = now()
   // Another mission's cleanup can own the writer lock here, so wait for it
   // without blocking this thread.
   await writer.run(() => {
     assertFinishedMissionBookkeepingAllowed(db, missionId)
     const eventId = insertEvent(db, missionId, 'mission_evidence_loss_acknowledged', timestamp, {
-      admin_name: adminName,
+      ...approvalEvidence(approval, 'one_admin'),
       reason,
       loss_token: candidate.token,
       loss_reasons: candidate.reasons,
@@ -6242,7 +6278,8 @@ function writeEvidenceLossAcknowledgementProjection(db, acknowledgement) {
 
 /** Validates one bounded acknowledgement projection against its indexed audit event. */
 function readProjectedEvidenceLossAcknowledgement(db, missionId, value) {
-  if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > 4_096) return null
+  if (typeof value !== 'string'
+    || Buffer.byteLength(value, 'utf8') > MAX_EVIDENCE_LOSS_ACKNOWLEDGEMENT_BYTES) return null
   let projection
   try { projection = JSON.parse(value) } catch { return null }
   if (projection === null || typeof projection !== 'object' || Array.isArray(projection)
@@ -6850,7 +6887,48 @@ function transitionMission(db, missionId, requiredStatus, nextStatus, reason, on
   return updated
 }
 
-function finishMission(db, missionId) {
+const GPX_MOVE_BLOCKS_FINISH =
+  'GPX move incomplete. Open Manage area folders and resume or record it for manual recovery before finishing.'
+
+/** Everything except missing tracker history that must be settled before Finish. */
+function assertFinishNotBlocked(db, missionId, accepted) {
+  assertMissionParticipantBackfillComplete(db, missionId, accepted)
+  assertLegacyMissionObjectBackfillSettled(db)
+  assertLegacyEventProvenanceReady(db, missionId)
+  assertNoUnsettledGpxImportState(db, missionId)
+}
+
+function readErrorMessage(check) {
+  try {
+    check()
+    return null
+  } catch (error) {
+    return error instanceof Error ? error.message : 'Something else is stopping Finish.'
+  }
+}
+
+/**
+ * Evidence still waiting to be saved, or damaged, is not lost history. A loss
+ * that has its own sign-off before archiving does not stop Finish here either.
+ */
+async function readLostHistoryHealthBlocker(outbox, missionId) {
+  const { state, reason, pendingCount, corruptCount } = await mapIngestEvidenceHealth(outbox, missionId)
+  if (pendingCount > 0 || reason === 'renderer_evidence_pending') return 'Some evidence is still being saved. Wait for it, then check again.'
+  if (state === 'healthy') return null
+  if (corruptCount === 0 && ACKNOWLEDGEABLE_INGEST_EVIDENCE_LOSS_REASONS.has(reason)) {
+    // Only the worst reason is reported, so ask whether that loss is the only thing wrong.
+    return outbox.readEvidenceLossAcknowledgementCandidate(missionId).then(() => null, () =>
+      'Besides an earlier loss, other evidence is still being saved, is damaged or its storage has failed. Wait, then check again. If this stays, fix that first; it is not lost tracker history.')
+  }
+  return 'Saved evidence is damaged or its storage has failed. Fix that first; it is not lost tracker history.'
+}
+
+/**
+ * Finishes a search. With `withLostHistory`, one admin's signature stands in
+ * for exactly the history still missing, and nothing else. The downloads stay
+ * unfinished, so nothing can later call that history complete [DON-220].
+ */
+function finishMission(db, missionId, withLostHistory = false) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
   const mission = getMission(db, missionId)
   if (mission.status === 'finished' || mission.status === 'finalized') {
@@ -6864,15 +6942,20 @@ function finishMission(db, missionId) {
       FROM participant_backfill_checkpoints
       WHERE mission_id = ? AND completed = 0`)
       .get(missionId).count
-    if (incompleteBackfillCount > 0) {
+    if (incompleteBackfillCount > 0 && !withLostHistory) {
       throw new Error(
         `Mission cannot be finished while ${incompleteBackfillCount} participant history backfill checkpoint(s) are incomplete. Keep the mission active and retry history backfill before finishing.`,
       )
     }
-    assertMissionParticipantBackfillComplete(db, missionId)
-    assertLegacyMissionObjectBackfillSettled(db)
-    assertLegacyEventProvenanceReady(db, missionId)
-    assertNoUnsettledGpxImportState(db, missionId)
+    const missing = withLostHistory ? readMissingHistory(db, missionId) : []
+    if (withLostHistory) {
+      if (missing.length === 0) throw new Error('Nothing is missing any more. Finish in the normal way.')
+      const approval = requireLostHistoryApproval(missionId, stampMissingHistory(missing))
+      const record = buildLostHistoryRecord({ approval, missing })
+      if (!lostHistoryRecordFits(record)) throw new Error('Too many missing periods to record. Contact SAR Tracker support.')
+      insertEventWithId(db, lostHistoryEventId(missionId), missionId, LOST_HISTORY_EVENT, timestamp, record)
+    }
+    assertFinishNotBlocked(db, missionId, missing)
     db.prepare(`UPDATE missions
       SET status = ?,
           pause_time = NULL,
@@ -6883,7 +6966,13 @@ function finishMission(db, missionId) {
     insertEvent(db, missionId, 'mission_finished', timestamp, { status: 'finished' })
   })
   transaction()
-  return getMission(db, missionId)
+  return withLostHistoryWarning(db, getMission(db, missionId))
+}
+
+/** Adds the permanent warning to a search that was finished without some of its history. */
+function withLostHistoryWarning(db, mission) {
+  const lostHistory = mission.finish_time === null ? null : readSavedLostHistory(db, mission.id)
+  return lostHistory === null ? mission : { ...mission, lost_history: lostHistory }
 }
 
 function calculatePausedSeconds(pauseTime, resumeOrFinishTime) {
@@ -7265,7 +7354,7 @@ function readActiveMissionCorrectionAuthorization(db, missionId, requirePrepared
     : ''
   const reason = typeof unlockDetails.reason === 'string' ? unlockDetails.reason.trim() : ''
   if (authority === '' || Buffer.byteLength(authority, 'utf8') > 200
-    || reason === '' || Buffer.byteLength(reason, 'utf8') > 4_000) {
+    || reason === '' || Buffer.byteLength(reason, 'utf8') > MAX_CORRECTION_REASON_BYTES) {
     throw new Error('Mission correction authorization audit is invalid.')
   }
   return Object.freeze({
@@ -8894,10 +8983,10 @@ function readEventDetails(input) {
   }
 }
 
+/** Reopens a locked search once two admins have approved this lock and reason [DON-220]. */
 async function unlockFinalizedMission(
   db,
   input,
-  readAdminRoster,
   reconcileFinalizedArchive = async () => undefined,
   rehydrateArchivedMission = null,
 ) {
@@ -8906,15 +8995,10 @@ async function unlockFinalizedMission(
     'Mission correction mission identity',
     200,
   )
-  const adminName = normalizeCorrectionAuthorityInput(
-    input?.admin_name,
-    'Mission correction authority',
-    160,
-  )
   const reason = normalizeCorrectionAuthorityInput(
     input?.reason,
     'Mission correction reason',
-    4_000,
+    MAX_CORRECTION_REASON_BYTES,
   )
   const operationId = typeof input?.operation_id === 'string'
     && /^[A-Za-z0-9_-]{1,200}$/u.test(input.operation_id)
@@ -8924,6 +9008,69 @@ async function unlockFinalizedMission(
   if (signal !== undefined && typeof signal.addEventListener !== 'function') {
     throw new Error('Mission correction cancellation signal is invalid.')
   }
+  const mission = assertMissionCanBeReopened(db, missionId)
+  if (mission.storage_state === 'archived') {
+    if (rehydrateArchivedMission === null
+      || typeof input?.snapshot_path !== 'string'
+      || typeof input?.archive_id !== 'string') {
+      throw new Error(
+        'This mission is archived. Open its verified archive and choose Restore for correction before requesting an unlock.',
+      )
+    }
+    const correctionOperationId = operationId ?? randomUUID()
+    if (signal?.aborted === true) throw createArchiveCancellationError()
+    assertArchiveIsCurrentFinalization(db, missionId, input.archive_id)
+    await reconcileFinalizedArchive(missionId)
+    assertCurrentFinalizedArchiveReviewable(db, missionId)
+    const finalizedEpoch = readLatestMissionFinalizedEpoch(db, missionId)
+    const approval = requireUnlockApproval(missionId, finalizedEpoch)
+    await rehydrateArchivedMission({
+      missionId,
+      archiveId: input.archive_id,
+      operationId: correctionOperationId,
+      snapshotPath: input.snapshot_path,
+      expectedSha256: input.snapshot_database_sha256,
+      expectedIdentity: input.snapshot_database_identity,
+      attachmentDirectory: input.attachment_directory
+        ?? path.join(path.dirname(input.snapshot_path), 'attachments'),
+      attachmentMappings: input.attachment_mappings ?? [],
+      finalizedEpoch,
+      adminName: approval.approvers[0].admin_name,
+      approval: { approvalId: approval.approvalId, approvers: approval.approvers },
+      reason,
+      ...(signal === undefined ? {} : { signal }),
+    })
+    return getMission(db, missionId)
+  }
+  assertMissionFinalizationNotInProgress(db, missionId)
+  await reconcileFinalizedArchive(missionId)
+  assertCurrentFinalizedArchiveReviewable(db, missionId)
+  const finalizedEpoch = readLatestMissionFinalizedEpoch(db, missionId)
+  const approval = requireUnlockApproval(missionId, finalizedEpoch)
+  await reconcileFinalizedArchive(missionId)
+  const timestamp = now()
+  const transaction = db.transaction(() => {
+    const currentBoundary = assertMissionUnlockEpoch(db, missionId, finalizedEpoch)
+    db.prepare('UPDATE missions SET status = ? WHERE id = ?').run('finished', missionId)
+    repairZeroPairCoverage(db, timestamp, missionId)
+    insertEventWithId(
+      db,
+      deriveArchiveLifecycleEventId(currentBoundary.archiveId, 'mission-unlocked'),
+      missionId,
+      'mission_unlocked',
+      timestamp,
+      {
+        ...approvalEvidence({ ...approval, reason }),
+        resulting_status: 'finished',
+      },
+    )
+  })
+  transaction()
+  return getMission(db, missionId)
+}
+
+/** Returns a locked search that could be reopened now, or says why it cannot. */
+function assertMissionCanBeReopened(db, missionId) {
   const mission = getMission(db, missionId)
   if (mission.status !== 'finalized') {
     throw new Error('Only finalized missions can be unlocked.')
@@ -8939,103 +9086,25 @@ async function unlockFinalizedMission(
     error.code = mission.archive_recovery_code ?? ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED
     throw error
   }
-  if (mission.storage_state === 'archived') {
-    if (rehydrateArchivedMission === null
-      || typeof input?.snapshot_path !== 'string'
-      || typeof input?.archive_id !== 'string') {
-      throw new Error(
-        'This mission is archived. Open its verified archive and choose Restore for correction before requesting an unlock.',
-      )
-    }
-    const correctionOperationId = operationId ?? randomUUID()
-    if (signal?.aborted === true) throw createArchiveCancellationError()
-    const finalizedBoundary = readCurrentMissionFinalizationBoundary(db, {
-      missionId,
-      archiveId: input.archive_id,
-    })
-    if (finalizedBoundary === null) {
-      const error = new Error('Archived mission correction archive is not the current finalization.')
-      error.code = 'ARCHIVE_REHYDRATE_EPOCH_CHANGED'
-      throw error
-    }
-    await reconcileFinalizedArchive(missionId)
-    assertCurrentFinalizedArchiveReviewable(db, missionId)
-    const finalizedEpoch = readLatestMissionFinalizedEpoch(db, missionId)
-    const adminRoster = typeof readAdminRoster === 'function' ? await readAdminRoster() : []
-    if (!adminRoster.map((value) => value.trim()).includes(adminName)) {
-      const deniedTransaction = db.transaction(() => {
-        const current = getMission(db, missionId)
-        if (current.status !== 'finalized' || current.storage_state !== 'archived'
-          || readLatestMissionFinalizedEpoch(db, missionId) !== finalizedEpoch) {
-          const error = new Error('Mission finalization changed while admin authorization was checked.')
-          error.code = 'ARCHIVE_REHYDRATE_EPOCH_CHANGED'
-          throw error
-        }
-        insertEvent(db, missionId, 'mission_unlock_denied', now(), {
-          admin_name: adminName,
-          reason,
-          resulting_status: 'finalized',
-          storage_state: 'archived',
-        })
-      })
-      deniedTransaction.immediate()
-      throw new Error('Selected admin is not authorized to unlock finalized missions.')
-    }
-    await rehydrateArchivedMission({
-      missionId,
-      archiveId: input.archive_id,
-      operationId: correctionOperationId,
-      snapshotPath: input.snapshot_path,
-      expectedSha256: input.snapshot_database_sha256,
-      expectedIdentity: input.snapshot_database_identity,
-      attachmentDirectory: input.attachment_directory
-        ?? path.join(path.dirname(input.snapshot_path), 'attachments'),
-      attachmentMappings: input.attachment_mappings ?? [],
-      finalizedEpoch,
-      adminName,
-      reason,
-      ...(signal === undefined ? {} : { signal }),
-    })
-    return getMission(db, missionId)
-  }
-  assertMissionFinalizationNotInProgress(db, missionId)
-  await reconcileFinalizedArchive(missionId)
-  assertCurrentFinalizedArchiveReviewable(db, missionId)
-  const finalizedEpoch = readLatestMissionFinalizedEpoch(db, missionId)
-  const adminRoster = typeof readAdminRoster === 'function' ? await readAdminRoster() : []
-  if (!adminRoster.map((value) => value.trim()).includes(adminName)) {
-    const deniedTransaction = db.transaction(() => {
-      assertMissionUnlockEpoch(db, missionId, finalizedEpoch)
-      insertEvent(db, missionId, 'mission_unlock_denied', now(), {
-        admin_name: adminName,
-        reason,
-        resulting_status: 'finalized',
-      })
-    })
-    deniedTransaction.immediate()
-    throw new Error('Selected admin is not authorized to unlock finalized missions.')
-  }
-  await reconcileFinalizedArchive(missionId)
-  const timestamp = now()
-  const transaction = db.transaction(() => {
-    const currentBoundary = assertMissionUnlockEpoch(db, missionId, finalizedEpoch)
-    db.prepare('UPDATE missions SET status = ? WHERE id = ?').run('finished', missionId)
-    repairZeroPairCoverage(db, timestamp, missionId)
-    insertEventWithId(
-      db,
-      deriveArchiveLifecycleEventId(currentBoundary.archiveId, 'mission-unlocked'),
-      missionId,
-      'mission_unlocked',
-      timestamp,
-      {
-        admin_name: adminName,
-        reason,
-        resulting_status: 'finished',
-      },
-    )
-  })
-  transaction()
-  return getMission(db, missionId)
+  return mission
+}
+
+/** Refuses to restore from an archive that a later lock has replaced. */
+function assertArchiveIsCurrentFinalization(db, missionId, archiveId) {
+  if (readCurrentMissionFinalizationBoundary(db, { missionId, archiveId }) !== null) return
+  const error = new Error('Archived mission correction archive is not the current finalization.')
+  error.code = 'ARCHIVE_REHYDRATE_EPOCH_CHANGED'
+  throw error
+}
+
+/** What one mission participant is called, for the admins approving a change. */
+function readParticipantName(db, participantId) {
+  return db.prepare(`SELECT participant.id, participant.mission_id,
+      COALESCE(team.name, device.name, participant.traccar_device_id) AS name
+    FROM mission_participants participant
+    LEFT JOIN mission_teams team ON team.id = participant.mission_team_id
+    LEFT JOIN devices device ON device.mission_id = participant.mission_id AND device.device_id = participant.traccar_device_id
+    WHERE participant.id = ?`).get(participantId) ?? null
 }
 
 /** Reads the immutable audit identity of the currently finalized mission epoch. */
@@ -10134,6 +10203,7 @@ function upsertHelicopter(db, input) {
 
 /** The write lock covers the occupancy check, observation, audit and returned row. */
 function writeHelicopter(db, input) {
+  assertClosedHelicopterTimeGiven(db, input)
   ensureWritableMission(db, input.mission_id)
   validateLatLon(input.lat, input.lon, 'Helicopter')
   for (const field of ['altitude', 'speed', 'heading']) {
@@ -10165,6 +10235,16 @@ function writeHelicopter(db, input) {
     audit.upsertDetails({ id, slot_key: input.slot_key, call_sign: input.call_sign, hex_id: input.hex_id ?? null, last_update: lastUpdate }),
   )
   return getById(db, 'helicopters', id, 'Helicopter')
+}
+
+/** On a closed search the time must be one the admins were shown, never the time the approval took. */
+function assertClosedHelicopterTimeGiven(db, input) {
+  if (typeof input.last_update === 'string' || readStoredMission(db, input.mission_id).status !== 'finished') return
+  const existing = db.prepare('SELECT * FROM helicopters WHERE mission_id = ? AND slot_key = ?').get(input.mission_id, input.slot_key)
+  const fromClock = {}
+  if (resolveHelicopterLastUpdate(input, existing, fromClock) === fromClock) {
+    throw new Error(`Cannot write data to finished mission ${input.mission_id} without a time. Enter Last Update for this helicopter: the search is closed, so the clock cannot supply it.`)
+  }
 }
 
 /**
@@ -13942,18 +14022,47 @@ function all(db, sql, ...params) {
   return db.prepare(sql).all(...params)
 }
 
-function ensureWritableMission(db, missionId) {
+function ensureWritableMission(db, missionId, shown) {
+  if (readUnlockedMission(db, missionId).status === 'finished') assertFinishedMissionEditApproved(db, missionId, shown)
+}
+
+/** Keeps breadcrumbs as they are until a search found running after a restart is resumed. */
+function assertBreadcrumbsNotOnHold(db, missionId) {
+  const mission = getMission(db, missionId)
+  if (mission.status === 'paused' && isOnRecoveryHold(db, mission)) {
+    throw new Error('This mission is waiting to be resumed after a restart. Resume it before changing breadcrumbs.')
+  }
+}
+
+/** Allows preparing a change without approval, because preparing it writes nothing. */
+function assertMissionChangeCanBePrepared(db, missionId) {
+  if (readUnlockedMission(db, missionId).status === 'finished') assertFinishedMissionOpenToApproval(db, missionId)
+}
+
+/** Returns a mission that is not locked or under archive recovery. */
+function readUnlockedMission(db, missionId) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
   const mission = readStoredMission(db, missionId)
   assertMissionArchiveCorrectionWritable(db, missionId)
-  if (mission.status === 'finalized'
-    || (mission.status === 'finished'
-      && readActiveMissionCorrectionAuthorization(db, missionId) === null)) {
+  if (mission.status === 'finalized') {
     throw new Error(
-      `Cannot write data to finished mission ${missionId}; resume the mission or unlock it first.`,
+      `Cannot write data to finished mission ${missionId}; two admins must reopen it first.`,
     )
   }
-  if (mission.status === 'finished') assertMissionFinalizationNotInProgress(db, missionId)
+  return mission
+}
+
+/** The one rule for changing anything in a finished search, whichever store writes it. */
+function assertFinishedMissionEditApproved(db, missionId, shown) {
+  assertFinishedMissionOpenToApproval(db, missionId)
+  assertClosedEditApproved(db, missionId, shown)
+}
+
+/** Refuses a finished search that no approval could change. */
+function assertFinishedMissionOpenToApproval(db, missionId) {
+  assertMissionFinalizationNotInProgress(db, missionId)
+  // Refuses a search whose reopening record is damaged, approval or not.
+  readActiveMissionCorrectionAuthorization(db, missionId)
 }
 
 /** Applies the store-owned archive-correction writer fence to one mutation. */
@@ -14213,6 +14322,7 @@ function insertEvent(db, missionId, eventType, timestamp, detailsJson, recordedA
 }
 
 function insertEventWithId(db, eventId, missionId, eventType, timestamp, detailsJson, recordedAt = now()) {
+  recordClosedEditApproval(db, missionId)
   db.prepare(`INSERT INTO mission_events (
     id, mission_id, event_type, timestamp, details_json, recorded_at, recording_completeness
   ) VALUES (?, ?, ?, ?, ?, ?, 'complete')`)

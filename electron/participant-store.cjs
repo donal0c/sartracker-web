@@ -733,15 +733,19 @@ function listMissionParticipants(db, missionId) {
   })
 }
 
-/** Rejects mission completion when any participant has unknown or incomplete history. */
-function assertMissionParticipantBackfillComplete(db, missionId) {
+/**
+ * Rejects mission completion when any participant has unknown or incomplete
+ * history. `accepted` names the missing periods an admin has signed off: they
+ * count as settled for this one check and stay unfinished on disk [DON-220].
+ */
+function assertMissionParticipantBackfillComplete(db, missionId, accepted = []) {
   const participants = db.prepare(`SELECT participant.id, participant.kind,
       participant.traccar_device_id, participant.mission_team_id,
       participant.effective_from, participant.added_at,
       participant.starting_member_device_ids_json
     FROM mission_participants AS participant
     WHERE participant.mission_id = ?`).all(missionId)
-  const evaluations = readParticipantBackfillEvaluations(db, missionId, participants)
+  const evaluations = readParticipantBackfillEvaluations(db, missionId, participants, accepted)
   for (const participant of participants) {
     const evaluation = evaluations.get(participant.id)
     if (evaluation === undefined) throw new Error('Participant backfill evaluation is unavailable.')
@@ -762,8 +766,11 @@ function assertMissionParticipantBackfillComplete(db, missionId) {
 }
 
 /** Reads all participant backfill inputs once so projection and Finish share one evaluator. */
-function readParticipantBackfillEvaluations(db, missionId, participants) {
+function readParticipantBackfillEvaluations(db, missionId, participants, accepted = []) {
   const evidence = readParticipantBackfillEvidence(db, missionId)
+  const settled = new Set(accepted.map((gap) => `${gap.deviceId}|${gap.windowFrom}`))
+  const checkpoints = evidence.checkpoints.map((checkpoint) => settled.has(`${checkpoint.deviceId}|${checkpoint.windowFrom}`)
+    ? { ...checkpoint, reconciledUntil: checkpoint.windowTo, completed: 1 } : checkpoint)
   const audits = db.prepare(`SELECT id, mission_id, event_type, timestamp, details_json
     FROM mission_events WHERE mission_id = ? AND event_type IN (
       'participant_roster_attested', 'participants_selected', 'participant_added', 'group_membership_changed'
@@ -783,7 +790,7 @@ function readParticipantBackfillEvaluations(db, missionId, participants) {
         startingMemberDeviceIdsJson: participant.starting_member_device_ids_json,
         ...readLegacyRosterAttestation(attestations, missionId, participant.id),
       },
-      checkpoints: evidence.checkpoints,
+      checkpoints,
       membershipEvents: membershipAtSelection(participant),
     }),
   ]))

@@ -17,12 +17,15 @@ type InlineDecisionDialogProps = {
   readonly onCancel: () => void
   /** The confirmed action is running and cannot be stopped: Escape must not hide it. */
   readonly busy?: boolean
+  /** Busy with something that can be stopped, so Escape still cancels. */
+  readonly canStop?: boolean
   readonly children: ReactNode
 }
 
 /** Keeps one destructive inline decision keyboard-contained and dismissible until its action is running. */
 export function InlineDecisionDialog(props: InlineDecisionDialogProps) {
-  const { onCancel, busy = false } = props
+  const { onCancel, busy = false, canStop = false } = props
+  const held = busy && !canStop
   const panelRef = useRef<HTMLDivElement>(null)
   const returnFocusRef = useRef<Element | null>(null)
   const [refusedWorkspace, setRefusedWorkspace] = useState<string | null>(null)
@@ -66,18 +69,18 @@ export function InlineDecisionDialog(props: InlineDecisionDialogProps) {
       event.preventDefault()
       event.stopPropagation()
       event.stopImmediatePropagation()
-      if (!busy) onCancel()
+      if (!held) onCancel()
     }
     document.addEventListener('keydown', handleDocumentKeyDown, true)
     return () => document.removeEventListener('keydown', handleDocumentKeyDown, true)
-  }, [busy, onCancel])
+  }, [held, onCancel])
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
       event.nativeEvent.stopImmediatePropagation()
-      if (!busy) onCancel()
+      if (!held) onCancel()
       return
     }
     if (panelRef.current !== null) trapTabKey(event.nativeEvent, panelRef.current)

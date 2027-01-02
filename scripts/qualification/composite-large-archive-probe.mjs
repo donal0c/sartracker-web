@@ -25,6 +25,7 @@ import { hashCandidateFile } from './candidate-artifacts.mjs'
 import { inspectStandaloneSqliteFixture } from './sqlite-fixture.mjs'
 import { compareArchiveDatabaseSnapshots } from './archive-field-oracle.mjs'
 import { createCompositeSourceManifest } from './composite-manifest.mjs'
+import { callWithTwoAdmins } from './two-admin-approval.mjs'
 import { ARCHIVE_FIELD_MIN_BYTES, assertArchiveFieldManifest, assertArchiveFieldInventory, selectArchiveFieldSource } from './archive-field-source.mjs'
 
 const execFile = promisify(execFileCallback)
@@ -454,10 +455,10 @@ async function runArchiveReviewAndRestore(page, missionId, archiveId) {
     if (missionCount !== 1 || review?.missionId !== undefined && review.missionId !== missionId || replay?.missionId !== missionId || mutationDenied !== true) {
       throw new Error('Archive review did not retain mission, replay, and mutation-denial identity.')
     }
-    const restored = await page.evaluate(async (input) => window.sartrackerElectron?.missionStore?.restoreMissionForCorrection({
-      admin_name: 'C20-C22 Large Archive Admin', archiveId: input.archiveId, mission_id: input.missionId,
-      operationId: input.operationId, reason: 'C20-C22 large archive restore proof', sessionId: input.sessionId,
-    }), { archiveId, missionId, operationId, sessionId: opened.sessionId })
+    const restored = await callWithTwoAdmins(page, 'restoreMissionForCorrection', {
+      archiveId, mission_id: missionId, operationId, sessionId: opened.sessionId,
+      reason: 'C20-C22 large archive restore proof',
+    })
     const restoredMission = await page.evaluate(async (id) => window.sartrackerElectron?.missionStore?.getMission(id), missionId)
     if (restored?.id !== missionId || restored?.status !== 'finished' || restored?.correction?.committed !== true
         || restored?.correction?.cleanupComplete !== true || restoredMission?.storage_state !== 'live') {

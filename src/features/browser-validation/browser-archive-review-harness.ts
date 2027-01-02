@@ -252,6 +252,7 @@ export function createBrowserArchiveReviewHarness(
       readMissionReview: async (input) => {
         assertMission(input.missionId)
         if (snapshotState === null) return await options.missionStore.readMissionReview(input)
+        const lostHistory = snapshotState.missions.find((mission) => mission.id === input.missionId)?.lost_history
         const events = snapshotState.missionEvents
           .filter((event) => input.includeTelemetry || !isTelemetryEventType(event.event_type))
           .sort((left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp))
@@ -259,6 +260,7 @@ export function createBrowserArchiveReviewHarness(
         return {
           auditEvents: events,
           breadcrumbCount: snapshotState.positions.length,
+          ...(lostHistory === undefined ? {} : { lostHistory }),
         }
       },
       cancelMissionReviewRead: async (requestId) => {

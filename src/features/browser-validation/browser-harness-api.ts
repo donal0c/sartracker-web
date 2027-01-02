@@ -1,3 +1,4 @@
+import { setBrowserAdminAccess } from '../admin-sign-off/admin-approval'
 import { applyTrackingSnapshot, applyTrackingStatus } from '../tracking/tracking-store'
 import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-store'
 import { useCoverageStore } from '../tracking/coverage-store'
@@ -15,6 +16,7 @@ import type {
   TrackingSnapshot,
 } from '../tracking/tracking-types'
 import {
+  browserAdminAccess,
   getBrowserHarnessStore,
   readBrowserHarnessState,
   resetBrowserHarnessStore,
@@ -73,6 +75,10 @@ type BrowserHarnessApi = {
   readonly prepareArchiveVerificationRetryFixture: (
     archiveId: string,
   ) => Promise<MissionArchiveInfo>
+  /** Sets up synthetic admins who all type BROWSER_ADMIN_PASSPHRASE. */
+  readonly setAdmins: (names: readonly string[]) => void
+  /** Null lets missing history be signed off as gone for good. */
+  readonly setLostHistoryBlocker: (blocked: string | null) => void
   readonly readState: () => ReturnType<typeof readBrowserHarnessState>
   readonly reset: () => void
 }
@@ -100,6 +106,7 @@ export function installBrowserHarnessApi(): void {
   }
 
   const operationalPositionRetention = createOperationalPositionRetention()
+  setBrowserAdminAccess(browserAdminAccess.port)
   let catalogueServer: BrowserHarnessCatalogueServer | null = null
   registerParticipantCatalogueSource(async () => {
     if (catalogueServer === null) {
@@ -115,6 +122,8 @@ export function installBrowserHarnessApi(): void {
   })
 
   window.__SARTRACKER_BROWSER_HARNESS__ = {
+    setAdmins: browserAdminAccess.setAdmins,
+    setLostHistoryBlocker: browserAdminAccess.setLostHistoryBlocker,
     setParticipantCatalogueServer: async (server) => {
       catalogueServer = server
     },

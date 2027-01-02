@@ -614,6 +614,7 @@ test.describe('M22 GPX import parity', () => {
 test('a late GPX problem moves nothing under the pointer in People or on the map [DON-528]', async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 640 })
   await page.goto('/?missionHarness=1')
+  await page.waitForFunction(() => window.__SARTRACKER_BROWSER_HARNESS__ !== undefined)
   await startMission(page, 'GPX Mission')
   await page.evaluate(async () => {
     const people = [{ id: 'alpha', minutesAgo: 1 }, { id: 'bravo', minutesAgo: 20 }].map((person) => ({

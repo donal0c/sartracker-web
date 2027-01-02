@@ -1,3 +1,4 @@
+import type { LostHistorySignOff } from '../admin-sign-off/admin-access-types'
 import type {
   MissionArchiveCustodyInput,
   RestoreMissionForCorrectionInput,
@@ -41,7 +42,7 @@ export function readMissionCorrectionEvidenceRecoveryFailure(
 }
 
 type FinalizableMissionStore = {
-  readonly finishMission?: (missionId: string) => Promise<unknown>
+  readonly finishMission?: (missionId: string, signOff?: LostHistorySignOff) => Promise<unknown>
   readonly finalizeMission: (
     missionId: string,
     custody: MissionArchiveCustodyInput,
@@ -79,10 +80,10 @@ export function createIngestEvidenceFinalizationBoundary<
   const finishBoundary = finishMission === undefined
     ? {}
     : {
-        finishMission: async (missionId: string) =>
+        finishMission: async (missionId: string, signOff?: LostHistorySignOff) =>
           evidence.runWithMissionFinishFence(
             missionId,
-            () => finishMission(missionId),
+            () => signOff === undefined ? finishMission(missionId) : finishMission(missionId, signOff),
           ),
       }
   const restoreMissionForCorrection = missionStore.restoreMissionForCorrection

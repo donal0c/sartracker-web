@@ -10,6 +10,7 @@ import { expect, it, vi } from 'vitest'
 import type { CurrentPositionRejection } from '../../src/features/tracking/ingest-health'
 import { createRejectionEvidenceDelivery } from '../../src/features/tracking/rejection-evidence-delivery'
 import type { IngestEvidenceHealth } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import { withTwoAdmins } from './helpers/two-admin-approval'
 
 const require = createRequire(import.meta.url)
 type RecordValue = Readonly<Record<string, unknown>>
@@ -40,7 +41,7 @@ type Store = {
   prepareClose: () => Promise<void>
   close: () => void
 }
-const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+const { createElectronMissionStore: openMissionStore } = require('../../electron/mission-store.cjs') as {
   createElectronMissionStore: (input: {
     userDataPath: string
     startMissionArchiveCreateWorker: WorkerStart
@@ -49,6 +50,9 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
     onCoverageChanged?: (missionId: string, changeSeq: number, deliveryId?: string) => void
   }) => Store
 }
+
+/** Every later call is one that two synthetic admins approved; who may change a closed search is tested elsewhere [DON-220]. */
+const createElectronMissionStore: typeof openMissionStore = (options) => withTwoAdmins(openMissionStore(options))
 const Database = require('better-sqlite3') as new (file: string) => Database
 const { createIngestAnomalyOutbox } = require('../../electron/ingest-anomaly-outbox.cjs') as {
   createIngestAnomalyOutbox: (input: RecordValue) => {
@@ -435,8 +439,8 @@ it('waits for the database writer without freezing when loss is acknowledged on 
     // This timer can release the lock only if the main thread is not blocked on it.
     release = setTimeout(() => { writer?.exec('ROLLBACK') }, 300)
     await expect(store.acknowledgeIngestEvidenceLoss({
-      mission_id: mission.id, admin_name: 'Coordinator', reason: 'Known gap',
-    })).resolves.toMatchObject({ acknowledgedLoss: { adminName: 'Coordinator' } })
+      mission_id: mission.id, reason: 'Known gap',
+    })).resolves.toMatchObject({ acknowledgedLoss: { adminName: 'Duty Admin' } })
     expect(writer.prepare(`SELECT COUNT(*) AS count FROM mission_events
       WHERE mission_id = ? AND event_type = 'mission_evidence_loss_acknowledged'`).get(mission.id))
       .toEqual({ count: 1 })

@@ -31,9 +31,10 @@ import { runPrivateLive } from './lib/private-live.mjs'
 import liveTraccar from './checks/live-traccar.mjs'
 import teamReports from './checks/team-reports.mjs'
 import breadcrumbRemovals from './checks/breadcrumb-removals.mjs'
+import breadcrumbClosedEdit from './checks/breadcrumb-closed-edit.mjs'
 import { completedCheck, NotTested, ProductFailure, renderResultTable } from './lib/results.mjs'
 
-const CHECKS = [...identity, ...startup, ...upgrade, ...tracking, ...workflows, ...teamMission, ...teamWorkflow, ...offlineMap, ...liveTraccar, ...teamReports, ...breadcrumbRemovals]
+const CHECKS = [...identity, ...startup, ...upgrade, ...tracking, ...workflows, ...teamMission, ...teamWorkflow, ...offlineMap, ...liveTraccar, ...teamReports, ...breadcrumbRemovals, ...breadcrumbClosedEdit]
 const CHECK_TIMEOUT_MS = 15 * 60_000
 const INSTALLED_DEB_APP = '/opt/SAR Tracker Electron Validation/sartracker-web'
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')

@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 
+import { AdminApprovalHost } from './components/admin-approval-host'
 import { DrawingRuntimeBridge } from './features/drawings/drawing-runtime-bridge'
 import { DiagnosticsRuntimeBridge } from './features/diagnostics/diagnostics-runtime-bridge'
 import { DrawingDialog } from './components/drawing-dialog'
@@ -125,6 +126,7 @@ function App() {
         weather={<WeatherMenu />}
       />
 
+      <AdminApprovalHost />
       <DrawingDialog />
       <CoordinateConverterDialog />
       <MarkerDialog />

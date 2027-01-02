@@ -23,6 +23,7 @@ import type {
   MissionArchiveInfo,
   MissionEvent,
 } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import { asTwoAdmins, withTwoAdmins } from './helpers/two-admin-approval'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
@@ -74,7 +75,7 @@ const {
     input: Readonly<Record<string, unknown>>,
   ) => Promise<Readonly<Record<string, unknown>>>
 }
-const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+const { createElectronMissionStore: openMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (options: {
     readonly userDataPath: string
     readonly archiveLifecycleFaultInjection?: {
@@ -227,6 +228,9 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
     readonly close: () => void
   }
 }
+
+/** Every later call is one that two synthetic admins approved; who may change a closed search is tested elsewhere [DON-220]. */
+const createElectronMissionStore: typeof openMissionStore = (options) => withTwoAdmins(openMissionStore(options))
 
 const temporaryDirectories = new Set<string>()
 const custody = Object.freeze({
@@ -1402,29 +1406,18 @@ describe('encrypted mission archive lifecycle integration', () => {
     }
   }, 60_000)
 
-  it('rechecks cleanup storage state after asynchronous admin authorization and blocks live Review', async () => {
+  it('rechecks cleanup storage state after two admins approve an unlock, and blocks live Review', async () => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-cleanup-unlock-race-'))
     temporaryDirectories.add(userDataPath)
-    let rosterRequested!: () => void
-    let releaseRoster!: () => void
-    const requested = new Promise<void>((resolve) => { rosterRequested = resolve })
-    const roster = new Promise<readonly string[]>((resolve) => {
-      releaseRoster = () => resolve(['Duty Admin'])
-    })
     let releaseReview!: (result: Readonly<Record<string, unknown>>) => void
     const heldReview = new Promise<Readonly<Record<string, unknown>>>((resolve) => {
       releaseReview = resolve
     })
     const runMissionReviewReadQueryInWorker = vi.fn(() => heldReview)
-    const store = createElectronMissionStore({
+    const store = openMissionStore({
       userDataPath,
       runMissionReviewReadQueryInWorker,
-      readAdminRoster: async () => {
-        rosterRequested()
-        return roster
-      },
     })
-    let unlock: Promise<Readonly<Record<string, unknown>>> | null = null
     try {
       const mission = await store.createMission({ name: 'Cleanup authorization race mission' })
       await store.finishMission(mission.id)
@@ -1439,13 +1432,8 @@ describe('encrypted mission archive lifecycle integration', () => {
         auditLimit: 10,
       }, 'cleanup-race-review')
       await vi.waitFor(() => expect(runMissionReviewReadQueryInWorker).toHaveBeenCalledOnce())
-      unlock = store.unlockFinalizedMission({
-        mission_id: mission.id,
-        admin_name: 'Duty Admin',
-        reason: 'Must lose if cleanup starts while the roster is being checked.',
-      })
-      await requested
-
+      // Cleanup starts just as the approval is used.
+      const startCleanup = () => {
       const db = new Database(path.join(userDataPath, 'mission-store.sqlite'))
       try {
         const finalizedEpoch = Number(db.prepare(`SELECT rowid FROM mission_events
@@ -1475,6 +1463,11 @@ describe('encrypted mission archive lifecycle integration', () => {
       } finally {
         db.close()
       }
+      }
+      await expect(asTwoAdmins(() => store.unlockFinalizedMission({
+        mission_id: mission.id,
+        reason: 'Must lose if cleanup starts while the unlock is being approved.',
+      }), { onUse: startCleanup })).rejects.toThrow(/cleanup|archived|storage/iu)
 
       await expect(store.getMission(mission.id)).resolves.toMatchObject({
         storage_state: 'cleanup_in_progress',
@@ -1493,16 +1486,11 @@ describe('encrypted mission archive lifecycle integration', () => {
       }
       releaseReview({ auditEvents: [], breadcrumbCount: 1 })
       await expect(liveReview).rejects.toThrow(/cleanup|archive/iu)
-      releaseRoster()
-      await expect(unlock).rejects.toThrow(/cleanup|archived|storage/iu)
-      unlock = null
       await expect(store.getMission(mission.id)).resolves.toMatchObject({
         status: 'finalized',
         storage_state: 'cleanup_in_progress',
       })
     } finally {
-      releaseRoster?.()
-      await unlock?.catch(() => undefined)
       await store.prepareClose()
       store.close()
     }

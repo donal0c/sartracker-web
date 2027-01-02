@@ -11,6 +11,7 @@ export const COMPOSITE_SOURCE_MANIFEST_PATHS = Object.freeze([
   'scripts/qualification/composite-probe.mjs',
   'scripts/qualification/composite-family-receipts.mjs',
   'scripts/qualification/composite-manifest.mjs',
+  'scripts/qualification/two-admin-approval.mjs',
   'scripts/qualification/c17-adversarial-corpus.mjs',
   'scripts/qualification/c17-output-scan.mjs',
   'scripts/qualification/verify-c17-packaged-support-export.mjs',

@@ -1,19 +1,13 @@
 'use strict'
 
-const { randomBytes, randomUUID, scrypt, timingSafeEqual } = require('node:crypto')
+const { randomUUID } = require('node:crypto')
 
-const { generateRecoveryCode, normalizeRecoveryCode } = require('./archive-crypto.cjs')
+const { createMistakes, createVerifier, matches, readPassphrase, readRecoveryCode } = require('./access-secret.cjs')
+const { generateRecoveryCode } = require('./archive-crypto.cjs')
 const { createSettingsAccessStore } = require('./settings-access-store.cjs')
 
 const IDLE_MS = 10 * 60_000
 const CONFIRM_MS = 30 * 60_000
-const MAX_WAIT_MS = 30_000
-const FREE_MISTAKES = 3
-const MIN_PASSPHRASE_CHARACTERS = 12
-const MAX_PASSPHRASE_BYTES = 1_024
-// 32 MB for a fraction of a second, off the main thread. Archive encryption
-// uses four times that, but this can run while a long search is being tracked.
-const KDF = Object.freeze({ N: 32_768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 })
 
 const LOCKED_MESSAGE = 'Protected settings are locked. Enter the settings passphrase, then try again.'
 const DAMAGED_MESSAGE =
@@ -32,7 +26,7 @@ function createSettingsAccess(options) {
   const now = options.now ?? (() => new Date())
   const log = options.log ?? (() => undefined)
   const store = createSettingsAccessStore({ userDataPath: options.userDataPath, now })
-  const mistakes = { unlock: createMistakes(), beginRecovery: createMistakes() }
+  const mistakes = { unlock: createMistakes(monotonic), beginRecovery: createMistakes(monotonic) }
   const watched = new WeakSet()
   const epochs = new Map()
   let grant = null
@@ -112,21 +106,17 @@ function createSettingsAccess(options) {
     if (input.action !== 'unlock' && passphrase === null) return { code: 'weak' }
     if (!setup) {
       const attempts = mistakes[input.action]
-      const retryAfterMs = Math.ceil(attempts.until - monotonic())
+      const retryAfterMs = attempts.retryAfterMs()
       if (retryAfterMs > 0) return { code: 'wait', retryAfterMs }
       const [secret, verifier] = input.action === 'unlock'
         ? [passphrase, found.record.passphrase]
         : [readRecoveryCode(input.recoveryCode), found.record.recovery]
       if (secret === null || !await matches(secret, verifier)) {
-        attempts.count += 1
-        if (attempts.count >= FREE_MISTAKES) {
-          attempts.until = monotonic() + Math.min(MAX_WAIT_MS, 1_000 * 2 ** (attempts.count - FREE_MISTAKES))
-        }
+        attempts.note()
         log({ level: 'warn', event: 'settings_access_refused', fields: { action: input.action } })
         return { code: 'wrong' }
       }
-      attempts.count = 0
-      attempts.until = 0
+      attempts.clear()
     }
     if (!current()) return { code: 'cancelled' }
     if (input.action === 'unlock') {
@@ -211,42 +201,19 @@ function createSettingsAccess(options) {
     return epochs.get(sender.id)
   }
 
-  return { status, request, assertAllowed, revokeAll }
-}
-
-function createMistakes() {
-  return { count: 0, until: 0 }
-}
-
-/** One spelling for accented characters, whichever way a keyboard sends them. */
-function readPassphrase(value) {
-  if (typeof value !== 'string') return null
-  const text = value.normalize('NFC')
-  return text.trim() === '' || [...text].length < MIN_PASSPHRASE_CHARACTERS
-    || Buffer.byteLength(text, 'utf8') > MAX_PASSPHRASE_BYTES ? null : text
-}
-
-function readRecoveryCode(value) {
-  try {
-    return normalizeRecoveryCode(value)
-  } catch {
-    return null
+  /**
+   * Whether a passphrase is the shared settings one, so that it can be refused
+   * as someone's personal proof. Counts no mistakes: only ask for a person
+   * already allowed to choose a passphrase.
+   */
+  async function isSharedPassphrase(value) {
+    const found = await store.load()
+    if (found.state === 'damaged') throw new Error(DAMAGED_MESSAGE)
+    const passphrase = readPassphrase(value)
+    return found.state === 'configured' && passphrase !== null && matches(passphrase, found.record.passphrase)
   }
-}
 
-function derive(secret, salt) {
-  return new Promise((resolve, reject) => {
-    scrypt(secret, salt, 32, KDF, (error, key) => error ? reject(error) : resolve(key))
-  })
-}
-
-async function createVerifier(secret) {
-  const salt = randomBytes(32)
-  return { salt: salt.toString('hex'), hash: (await derive(secret, salt)).toString('hex') }
-}
-
-async function matches(secret, verifier) {
-  return timingSafeEqual(await derive(secret, Buffer.from(verifier.salt, 'hex')), Buffer.from(verifier.hash, 'hex'))
+  return { status, request, assertAllowed, revokeAll, isSharedPassphrase }
 }
 
 module.exports = { createSettingsAccess }

@@ -17,7 +17,6 @@ describe('tauri mission store adapter', () => {
 
     await expect(store.acknowledgeIngestEvidenceLoss({
       mission_id: 'mission-1',
-      admin_name: 'Incident Controller',
       reason: 'Known renderer loss reviewed.',
     })).rejects.toThrow(/electron mission store/iu)
     expect(invokeMock).not.toHaveBeenCalled()
@@ -158,7 +157,6 @@ describe('tauri mission store adapter', () => {
     await expect(
       store.unlockFinalizedMission({
         mission_id: 'm-2',
-        admin_name: 'Ops Lead',
         reason: 'Need to correct notes',
       }),
     ).resolves.toEqual({ id: 'm-2', status: 'finished' })
@@ -254,7 +252,6 @@ describe('tauri mission store adapter', () => {
     expect(invokeMock).toHaveBeenNthCalledWith(31, 'unlock_finalized_mission', {
       input: {
         mission_id: 'm-2',
-        admin_name: 'Ops Lead',
         reason: 'Need to correct notes',
       },
     })

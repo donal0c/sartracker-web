@@ -21,9 +21,9 @@ describe('Settings sections [DON-343]', () => {
     ])
   })
 
-  it('opens on Tracking sources, and on Mission defaults when asked to focus the admin roster', () => {
+  it('opens on Tracking sources, and on Mission defaults when asked to show admin sign-off', () => {
     expect(initialSettingsSection(null)).toBe('tracking-sources')
-    expect(initialSettingsSection('admin-roster')).toBe('mission-defaults')
+    expect(initialSettingsSection('admin-sign-off')).toBe('mission-defaults')
   })
 
   it('points every validation error at the section that shows its field', () => {

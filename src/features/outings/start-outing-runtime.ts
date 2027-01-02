@@ -119,12 +119,9 @@ export async function startOutingRuntime(
         label: input.label?.trim() || nextDefaultLabel(outings),
         ...(input.started_at === undefined ? {} : { started_at: input.started_at }),
       })),
-    endOuting: async (outingId, endedAt) => mutate(async (missionId) =>
-      dependencies.outingStore.endOuting({
-        mission_id: missionId,
-        outing_id: outingId,
-        ...(endedAt === undefined ? {} : { ended_at: endedAt }),
-      })),
+    // "Now" is when it was asked for. A closed search may wait minutes for approval.
+    endOuting: async (outingId, endedAt = new Date().toISOString()) => mutate(async (missionId) =>
+      dependencies.outingStore.endOuting({ mission_id: missionId, outing_id: outingId, ended_at: endedAt })),
     renameOuting: async (outingId, label) => mutate(async (missionId) =>
       dependencies.outingStore.renameOuting({
         mission_id: missionId,

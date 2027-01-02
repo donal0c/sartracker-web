@@ -1,8 +1,5 @@
 import { registerServiceWorker } from '../../lib/register-service-worker'
-import {
-  shouldEnableMissionBrowserHarness,
-  startMissionBrowserHarness,
-} from '../mission/mission-browser-harness'
+import { shouldEnableMissionBrowserHarness } from '../mission/mission-browser-harness'
 import {
   applyAppRuntimeController,
   type AppRuntimeController,
@@ -43,7 +40,10 @@ type BootstrapAppRuntimeDependencies = {
 const DEFAULT_DEPENDENCIES: BootstrapAppRuntimeDependencies = {
   registerServiceWorker,
   shouldEnableMissionBrowserHarness,
-  startMissionBrowserHarness,
+  // Browser testing only, so the desktop app does not load it at startup. A
+  // failed load lands in the same visible startup failure as any other.
+  startMissionBrowserHarness: async () =>
+    (await import('../mission/start-mission-browser-harness')).startMissionBrowserHarness(),
   startAppRuntime: () =>
     startAppRuntime({
       registerServiceWorker: async () => undefined,

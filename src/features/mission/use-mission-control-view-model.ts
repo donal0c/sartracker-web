@@ -19,7 +19,9 @@ import { useMissionReviewWorkspaceStore } from '../mission-review/mission-review
 import { useMissionStore, type MissionRuntimePhase } from './mission-store'
 import type { MissionTimerState } from './mission-timers'
 import { useMissionTimer } from './use-mission-timer'
-import { useGovernanceAdminRoster, type AdminRosterStatus } from './use-governance-admin-roster'
+import type { LostHistorySignOff } from '../admin-sign-off/admin-access-types'
+import { abandonAdminApproval } from '../admin-sign-off/admin-approval'
+import { useAdminReadiness, type AdminReadiness } from '../admin-sign-off/use-admin-readiness'
 import { checkHistoryLeftOut, describeHistoryLeftOut } from '../participants/participant-history-exclusions'
 import { describeMissionHadNone } from '../participants/participant-history-none'
 import { useParticipantStore } from '../participants/participant-store'
@@ -69,11 +71,11 @@ export type MissionControlViewModel = {
   readonly startError: string | null
   readonly acknowledgeStartWarning: () => void
   readonly actionError: string | null
-  readonly rosterError: string | null
-  readonly rosterStatus: AdminRosterStatus
-  readonly retryAdminRoster: () => void
-  /** Leaves the open admin decision for Settings → Admin roster, returning on close. */
-  readonly openAdminRosterSettings: () => void
+  /** Whether an admin can sign the open evidence-loss question. */
+  readonly adminReadiness: AdminReadiness
+  readonly recheckAdmins: () => void
+  /** Leaves the open question for Settings → Admin sign-off, returning on close. */
+  readonly openAdminSettings: () => void
   readonly duplicateWarning: string | null
   readonly showFinishDialog: boolean
   readonly setShowFinishDialog: (show: boolean) => void
@@ -87,9 +89,6 @@ export type MissionControlViewModel = {
   readonly setShowEvidenceLossDialog: (show: boolean) => void
   readonly governanceBusy: boolean
   readonly governanceFeedback: string | null
-  readonly adminRoster: readonly string[]
-  readonly selectedAdmin: string
-  readonly setSelectedAdmin: (admin: string) => void
   readonly unlockReason: string
   readonly setUnlockReason: (reason: string) => void
   readonly evidenceLossReason: string
@@ -104,7 +103,10 @@ export type MissionControlViewModel = {
   readonly canFinish: boolean
   readonly startMission: () => Promise<void>
   readonly pauseOrResume: () => Promise<void>
-  readonly confirmFinish: () => Promise<void>
+  readonly confirmFinish: (signOff?: LostHistorySignOff, approvalId?: string) => Promise<void>
+  /** The running search whose lost history is being signed off, while that question is open. */
+  readonly lostHistoryMissionId: string | null
+  readonly setLostHistoryOpen: (open: boolean) => void
   /**
    * Present while Finish is refused because earlier tracks are still being
    * fetched; the panel then offers Try again (DON-376).
@@ -233,25 +235,14 @@ export function useMissionControlViewModel(): MissionControlViewModel {
   ): (() => void) => window.sartrackerElectron?.onMissionArchiveProgress?.(listener)
     ?? (() => undefined), [])
 
-  const {
-    adminRoster,
-    rosterStatus,
-    rosterError,
-    retryAdminRoster,
-    selectedAdmin,
-    setSelectedAdmin,
-    openAdminRosterSettings,
-  } = useGovernanceAdminRoster({
-    openDecision: showEvidenceLossDialog ? 'evidence-loss' : showUnlockDialog ? 'unlock' : null,
-    governanceBusy,
-    setDecisionOpen: (decision, open) => {
-      if (decision === 'unlock') {
-        setShowUnlockDialog(open)
-      } else {
-        setShowEvidenceLossDialog(open)
-      }
-    },
+  const { adminReadiness, recheckAdmins, openAdminSettings } = useAdminReadiness({
+    open: showEvidenceLossDialog,
+    busy: governanceBusy,
+    setOpen: setShowEvidenceLossDialog,
   })
+  const [lostHistoryOpenFor, setLostHistoryOpenFor] = useState<string | null>(null)
+  // Only while Finish is refused for missing history, and only for this search.
+  const lostHistoryMissionId = finishBlockActive && lostHistoryOpenFor === currentMission?.id ? lostHistoryOpenFor : null
 
   function setMissionName(name: string): void {
     setMissionNameState(name)
@@ -366,13 +357,12 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     setGovernanceFeedback(null)
 
     try {
-      await governanceController.acknowledgeGovernanceEvidenceLoss({
+      const health = await governanceController.acknowledgeGovernanceEvidenceLoss({
         mission_id: governanceMission.id,
-        admin_name: selectedAdmin,
         reason: evidenceLossReason,
       })
       setGovernanceFeedback(
-        `Evidence loss acknowledged by ${selectedAdmin}. Complete remains unavailable; Archive & Lock can now retain the mission with this permanent warning.`,
+        `Evidence loss acknowledged by ${health.acknowledgedLoss?.adminName ?? 'one admin'}. Complete remains unavailable; Archive & Lock can now retain the mission with this permanent warning.`,
       )
       setShowEvidenceLossDialog(false)
       setEvidenceLossReason('')
@@ -383,8 +373,9 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     }
   }
 
-  async function confirmFinish(): Promise<void> {
+  async function confirmFinish(signOff?: LostHistorySignOff, approvalId?: string): Promise<void> {
     if (controller === null || finishInFlight.current) {
+      if (approvalId !== undefined) abandonAdminApproval(approvalId)
       return
     }
 
@@ -393,9 +384,10 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     messageGeneration.current += 1
     const missionId = currentMission?.id ?? null
     setActionError(null)
+    setLostHistoryOpenFor(null)
 
     try {
-      const finished = await controller.finishMission()
+      const finished = await (signOff === undefined ? controller.finishMission() : controller.finishMission(signOff))
       await targetGovernanceAt(finished)
       setShowFinishDialog(false)
     } catch (error) {
@@ -422,6 +414,8 @@ export function useMissionControlViewModel(): MissionControlViewModel {
         trackingSaysComplete: false,
       })
     } finally {
+      // Finish may have stopped before the desktop app used the signature.
+      if (approvalId !== undefined) abandonAdminApproval(approvalId)
       finishInFlight.current = false
       setFinishBusy(false)
     }
@@ -577,10 +571,9 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     try {
       const mission = await governanceController.unlockGovernanceMission({
         mission_id: governanceMission.id,
-        admin_name: selectedAdmin,
         reason: unlockReason,
       })
-      setGovernanceFeedback(`Mission unlocked by ${selectedAdmin}. Status is now ${mission.status}.`)
+      setGovernanceFeedback(`Two admins approved. The search is unlocked and its status is now ${mission.status}. Each change still needs two admins.`)
       setShowUnlockDialog(false)
       setUnlockReason('')
     } catch (error) {
@@ -678,10 +671,6 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     startError: startWarning && startWarning.missionId === currentMission?.id ? startWarning.message : startError,
     acknowledgeStartWarning: () => useParticipantStore.setState({ startWarning: null }),
     actionError,
-    rosterError,
-    rosterStatus,
-    retryAdminRoster,
-    openAdminRosterSettings,
     duplicateWarning,
     showFinishDialog,
     setShowFinishDialog,
@@ -695,9 +684,6 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     setShowEvidenceLossDialog,
     governanceBusy,
     governanceFeedback,
-    adminRoster,
-    selectedAdmin,
-    setSelectedAdmin,
     unlockReason,
     setUnlockReason,
     evidenceLossReason,
@@ -713,6 +699,11 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     startMission,
     pauseOrResume,
     confirmFinish,
+    lostHistoryMissionId,
+    setLostHistoryOpen: (open) => setLostHistoryOpenFor(open && finishBlockActive ? currentMission?.id ?? null : null),
+    adminReadiness,
+    recheckAdmins,
+    openAdminSettings,
     historyRetry,
     retryHistoryFetch,
     finishBusy,

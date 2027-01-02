@@ -1075,6 +1075,29 @@ function createArchiveReviewSessionManager(options) {
     }
   }
 
+  /** Requires the verified review session this window opened for exactly this archive. Changes nothing. */
+  function assertCorrectionSession(input) {
+    const senderId = normalizeSenderId(input?.senderId)
+    if (activeSession === null
+      || activeSession.senderId !== senderId
+      || activeSession.internal.sessionId !== input.sessionId
+      || activeSession.request.operationId !== input.operationId
+      || activeSession.ticket.archiveId !== input.archiveId
+      || activeSession.ticket.containerVersion !== 2
+      || activeSession.internal.verified !== true) {
+      throw new ArchiveReviewSessionError(
+        'ARCHIVE_REVIEW_SESSION_OWNER_MISMATCH',
+        'Archive correction snapshot does not belong to this sender or verified session.',
+      )
+    }
+    if (activeClose !== null) {
+      throw new ArchiveReviewSessionError(
+        'ARCHIVE_REVIEW_SESSION_ACTIVE',
+        'Archive correction is unavailable while this review session is closing.',
+      )
+    }
+  }
+
   return Object.freeze({
     /** Reserves the global review/plaintext lane for one exact live-store cleanup. */
     acquireCleanupLease(missionId) {
@@ -1344,6 +1367,7 @@ function createArchiveReviewSessionManager(options) {
     },
 
     /** Reserves and starts one authenticated correction snapshot before any async handoff. */
+    assertCorrectionSession,
     beginCorrectionSnapshotUse(input) {
       const senderId = normalizeSenderId(input?.senderId)
       if (!UUID_V4.test(input?.sessionId ?? '')
@@ -1368,24 +1392,7 @@ function createArchiveReviewSessionManager(options) {
           'Archive correction restore was cancelled.',
         )
       }
-      if (activeSession === null
-        || activeSession.senderId !== senderId
-        || activeSession.internal.sessionId !== input.sessionId
-        || activeSession.request.operationId !== input.operationId
-        || activeSession.ticket.archiveId !== input.archiveId
-        || activeSession.ticket.containerVersion !== 2
-        || activeSession.internal.verified !== true) {
-        throw new ArchiveReviewSessionError(
-          'ARCHIVE_REVIEW_SESSION_OWNER_MISMATCH',
-          'Archive correction snapshot does not belong to this sender or verified session.',
-        )
-      }
-      if (activeClose !== null) {
-        throw new ArchiveReviewSessionError(
-          'ARCHIVE_REVIEW_SESSION_ACTIVE',
-          'Archive correction is unavailable while this review session is closing.',
-        )
-      }
+      assertCorrectionSession(input)
       const sourcePath = activeSession.internal.databasePath
       const missionId = activeSession.ticket.missionId
       const sourceIdentity = normalizeDatabaseIdentity(activeSession.internal.databaseIdentity)

@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { withTwoAdmins } from './helpers/two-admin-approval'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3') as new (
@@ -29,7 +30,7 @@ const Database = require('better-sqlite3') as new (
   readonly pragma: (sql: string) => unknown
   readonly close: () => void
 }
-const { createElectronMissionStore, CURRENT_SCHEMA_VERSION } = require(
+const { createElectronMissionStore: openMissionStore, CURRENT_SCHEMA_VERSION } = require(
   '../../electron/mission-store.cjs',
 ) as {
   readonly CURRENT_SCHEMA_VERSION: number
@@ -37,6 +38,9 @@ const { createElectronMissionStore, CURRENT_SCHEMA_VERSION } = require(
     options: { readonly userDataPath: string },
   ) => FixtureMissionStore
 }
+
+/** Every later call is one that two synthetic admins approved; who may change a closed search is tested elsewhere [DON-220]. */
+const createElectronMissionStore: typeof openMissionStore = (options) => withTwoAdmins(openMissionStore(options))
 const { createArchiveReviewSource } = require(
   '../../electron/archive-review-source.cjs',
 ) as {

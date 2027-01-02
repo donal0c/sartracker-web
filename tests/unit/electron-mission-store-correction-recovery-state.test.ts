@@ -4,6 +4,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { withTwoAdmins } from './helpers/two-admin-approval'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3') as new (databasePath: string) => {
@@ -20,7 +21,7 @@ const {
   readonly createCorrectionAttachmentCustodyPlan: (input: Readonly<Record<string, unknown>>) => unknown
   readonly writeCorrectionAttachmentCustody: (db: unknown, plan: unknown) => void
 }
-const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+const { createElectronMissionStore: openMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (input: Readonly<Record<string, unknown>>) => {
     readonly createMission: (input: Readonly<Record<string, unknown>>) => Promise<Readonly<Record<string, unknown>>>
     readonly createOuting: (input: Readonly<Record<string, unknown>>) => Promise<Readonly<Record<string, unknown>>>
@@ -39,6 +40,9 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
     readonly close: () => void
   }
 }
+
+/** Every later call is one that two synthetic admins approved; who may change a closed search is tested elsewhere [DON-220]. */
+const createElectronMissionStore: typeof openMissionStore = (options) => withTwoAdmins(openMissionStore(options))
 
 const roots: string[] = []
 
@@ -143,7 +147,6 @@ describe('startup correction custody renderer state', () => {
       })
       await expect(store.acknowledgeIngestEvidenceLoss({
         mission_id: mission.id,
-        admin_name: 'Duty Admin',
         reason: 'Acknowledge the recorded loss after recovery.',
       })).rejects.toMatchObject({
         code: 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED',

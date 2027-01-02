@@ -2,8 +2,8 @@ import { create } from 'zustand'
 
 import { MODAL_WORKSPACE_TITLE_IDS, mayOpenModalWorkspace, type ModalOpenOptions } from '../../lib/modal-workspace-registry'
 
-/** A Settings field that a caller can ask the workspace to focus when it opens. */
-export type SettingsFocusTarget = 'admin-roster'
+/** A part of Settings that a caller can ask the workspace to focus when it opens. */
+export type SettingsFocusTarget = 'admin-sign-off'
 
 type SettingsWorkspaceStoreState = {
   readonly open: boolean
@@ -15,7 +15,7 @@ type SettingsWorkspaceStoreState = {
 
 /**
  * Owns whether the Settings workspace is open, so a workflow outside the
- * command mast (for example an empty Admin Roster during a governance decision)
+ * command mast (for example no admin set up during a governance decision)
  * can open it at a specific field and observe when the operator leaves.
  */
 export const useSettingsWorkspaceStore = create<SettingsWorkspaceStoreState>((set, get) => ({

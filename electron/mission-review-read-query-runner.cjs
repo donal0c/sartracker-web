@@ -70,6 +70,7 @@ function runMissionReviewReadQueryInWorker(input) {
           breadcrumbCount: message.breadcrumbCount,
           correctionAuthorized: message.correctionAuthorized,
           ...(message.finishKnownAt === undefined ? {} : { finishKnownAt: message.finishKnownAt }),
+          ...(message.lostHistory === undefined ? {} : { lostHistory: message.lostHistory }),
           workerThreadId: message.workerThreadId,
         }
         return
@@ -117,7 +118,8 @@ function isCompleteMessage(message, auditLimit) {
     Number.isSafeInteger(message.breadcrumbCount) &&
     message.breadcrumbCount >= 0 &&
     typeof message.correctionAuthorized === 'boolean' &&
-    (message.finishKnownAt === undefined || isCanonicalTimestamp(message.finishKnownAt))
+    (message.finishKnownAt === undefined || isCanonicalTimestamp(message.finishKnownAt)) &&
+    (message.lostHistory === undefined || Array.isArray(message.lostHistory?.gaps))
   )
 }
 

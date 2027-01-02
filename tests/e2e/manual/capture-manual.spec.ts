@@ -14,6 +14,7 @@
  * Without MANUAL_CAPTURE=1 the whole file is skipped, so normal CI runs never rewrite
  * the manual's images.
  */
+import { setUpTwoAdmins } from '../helpers/admin-approval'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -587,10 +588,10 @@ test.describe('manual screenshots: finish, archive and lock', () => {
   })
 })
 
-test.describe('manual screenshots: evidence gap, admin roster', () => {
-  test('evidence-loss acknowledgement with and without an admin roster', async ({ page }) => {
+test.describe('manual screenshots: evidence gap, admin sign-off', () => {
+  test('evidence-loss acknowledgement with and without an admin', async ({ page }) => {
     await openHarness(page)
-    // With no Admin Roster members the dialog explains how to add one.
+    // With no admin set up the dialog explains how to add one.
     await startDemoMission(page, 'Evidence Gap Drill')
     const missionId = await page.evaluate(
       () => window.__SARTRACKER_BROWSER_HARNESS__?.readState().currentMissionId ?? null,
@@ -613,17 +614,12 @@ test.describe('manual screenshots: evidence gap, admin roster', () => {
       await shot(page, 'evidence-gap-no-admin', await dialogPanel(page, 'mission-evidence-loss-dialog'))
     })
 
-    // Same dialog with a named admin available.
-    await page.evaluate(() => {
-      window.localStorage.setItem(
-        'sartracker:browser-settings',
-        JSON.stringify({ missionDefaults: { adminRoster: ['Ops Lead'] } }),
-      )
-    })
+    // Same dialog with an admin set up.
     await page.reload()
     await page.getByTestId('app-title').waitFor({ timeout: 20_000 })
     await page.waitForSelector('canvas', { timeout: 20_000 })
     await page.getByTestId('mission-governance-card').waitFor()
+    await setUpTwoAdmins(page)
     await page.getByTestId('mission-finalize-btn').click()
     await page.getByTestId('archive-passphrase').fill(ARCHIVE_PASSPHRASE)
     await page.getByTestId('archive-passphrase-confirmation').fill(ARCHIVE_PASSPHRASE)

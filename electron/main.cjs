@@ -55,6 +55,7 @@ const { registerCoverageIpcHandlers } = require('./coverage-ipc.cjs')
 const { registerMissionArchiveIpcHandlers } = require('./mission-archive-ipc.cjs')
 const { registerArchiveReviewIpcHandlers } = require('./archive-review-ipc.cjs')
 const { registerWhat3words } = require('./what3words.cjs')
+const { createAdminAuthority } = require('./admin-authority.cjs')
 const { createSettingsAccess } = require('./settings-access.cjs')
 const { fetchFromSameServer } = require('./traccar-fetch.cjs')
 const {
@@ -113,6 +114,7 @@ const LOAD_SETTINGS_ACCESS_CHANNEL = 'sartracker:load-settings-access'
 const LOAD_TEMPORARY_LOGIN_CHANNEL = 'sartracker:load-temporary-tracking-login'
 const TEMPORARY_LOGIN_CHANNEL = 'sartracker:temporary-tracking-login'
 const SETTINGS_ACCESS_CHANNEL = 'sartracker:settings-access'
+const ADMIN_ACCESS_CHANNEL = 'sartracker:admin-access'
 const TEST_TRACKING_CONNECTION_CHANNEL = 'sartracker:test-tracking-connection'
 const LOAD_RUNTIME_BOOTSTRAP_CHANNEL = 'sartracker:load-runtime-bootstrap-settings'
 const READ_TRACKING_CACHE_CHANNEL = 'sartracker:read-tracking-cache'
@@ -1463,7 +1465,7 @@ function installValidationNetworkBlock() {
 /**
  * Handles Traccar HTTP requests from the renderer without exposing Node.
  */
-function createTraccarHttpRequestHandler(settingsStore, requests) {
+function createTraccarHttpRequestHandler(settingsStore, requests, noteReply) {
   return async function handleTraccarHttpRequest(event, input) {
     validateIpcSender(event)
     assertTrackingNotStopped(event.sender)
@@ -1488,6 +1490,7 @@ function createTraccarHttpRequestHandler(settingsStore, requests) {
         signal: controller.signal,
       })
       settingsStore.temporaryLogin.noteReply(request, response.status)
+      noteReply?.(request.url, response.status)
 
       const contentLength = Number(response.headers.get('content-length'))
       if (Number.isFinite(contentLength) && contentLength > MAX_TRACCAR_PROXY_RESPONSE_BYTES) {
@@ -1497,6 +1500,7 @@ function createTraccarHttpRequestHandler(settingsStore, requests) {
       const body = await readTraccarResponseText(response, MAX_TRACCAR_PROXY_RESPONSE_BYTES)
       controller.signal.throwIfAborted()
       assertTrackingNotStopped(event.sender)
+      if (response.status === 200) noteReply?.(request.url, 200, body)
 
       return {
         status: response.status,
@@ -1505,6 +1509,8 @@ function createTraccarHttpRequestHandler(settingsStore, requests) {
         body,
       }
     } catch (error) {
+      // 0 is no complete answer. The window's own timeout arrives as a cancellation, so that counts too.
+      noteReply?.(request.url, 0)
       // DON-338: name the timeout so history catch-up can split a slow window
       // instead of retrying it unchanged; an abort alone does not say why.
       if (timedOut) {
@@ -1581,7 +1587,8 @@ function registerIpcHandlers(
     if (access === 'unlocked') appendRuntimeEvent(runtimeLog, { level: 'info', event, fields: {} })
   }
   const requests = createTraccarRequests()
-  ipcMain.handle(TRACCAR_REQUEST_CHANNEL, createTraccarHttpRequestHandler(settingsStore, requests))
+  ipcMain.handle(TRACCAR_REQUEST_CHANNEL, createTraccarHttpRequestHandler(settingsStore, requests,
+    (...reply) => electronRuntimeContext.adminAuthority?.noteTrackingReply(...reply)))
   ipcMain.handle(TRACCAR_CANCEL_CHANNEL, async (event, id) => {
     validateIpcSender(event)
     return requests.cancel(event.sender, id)
@@ -1594,6 +1601,10 @@ function registerIpcHandlers(
   missionIpcMain.handle(SETTINGS_ACCESS_CHANNEL, (event, input) => {
     validateIpcSender(event)
     return settingsAccess.request(event.sender, input)
+  })
+  missionIpcMain.handle(ADMIN_ACCESS_CHANNEL, (event, input) => {
+    validateIpcSender(event)
+    return electronRuntimeContext.adminAuthority.request(event.sender, input)
   })
   const loginWindows = new WeakSet()
   ipcMain.handle(LOAD_TEMPORARY_LOGIN_CHANNEL, async (event) => {
@@ -1609,6 +1620,7 @@ function registerIpcHandlers(
     }
     const reply = await settingsStore.temporaryLogin.use(input?.password)
     if (reply.code === 'active') {
+      await electronRuntimeContext.adminAuthority?.noteSettingsSaved()
       appendRuntimeEvent(runtimeLog, { level: 'warn', event: 'temporary_tracking_login_started', fields: {} })
     }
     return reply
@@ -1629,6 +1641,7 @@ function registerIpcHandlers(
       getActiveMission: () => missionStore.getActiveMission(),
       withOfficialMapMutation: (operation) => officialMapProxy.withPackageMutation(operation),
     })
+    await electronRuntimeContext.adminAuthority?.noteSettingsSaved()
     if (saved?.mapNotice) {
       void Promise.resolve()
         .then(() => dialog.showMessageBox({ type: 'warning', title: 'Offline map', message: saved.mapNotice, buttons: ['OK'] }))
@@ -1822,6 +1835,14 @@ const NEEDS_TRACKING_CHANNELS = new Set([
   MISSION_STORE_CHANNELS.resumeRecoveredMission,
 ])
 
+// Every mission-store request can reach a closed search; only the ones listed
+// in closed-edit-description.cjs can be approved.
+const CLOSED_EDIT_METHODS = new Map([
+  ...Object.entries(MISSION_STORE_CHANNELS),
+  ...Object.entries(LAYER_CATALOG_STORE_CHANNELS),
+  ['ingestMarkerAttachment', INGEST_MARKER_ATTACHMENT_CHANNEL],
+].map(([method, channel]) => [channel, method]))
+
 const CLOSING_REFUSAL = 'Not saved: SAR Tracker is closing and cannot record changes. Close SAR Tracker, then start it again.'
 
 /**
@@ -1842,7 +1863,11 @@ const missionIpcMain = {
         validateIpcSender(event)
         assertTrackingNotStopped(event.sender)
       }
-      return handler(event, ...args)
+      const method = CLOSED_EDIT_METHODS.get(channel)
+      const { adminAuthority } = electronRuntimeContext
+      if (method === undefined || adminAuthority === undefined) return handler(event, ...args)
+      validateIpcSender(event)
+      return adminAuthority.run(event.sender, method, args, () => handler(event, ...args))
     })
   },
   on: (channel, listener) => ipcMain.on(channel, listener),
@@ -2560,10 +2585,6 @@ async function startElectronApp(startupWatchdog) {
       userDataPath: app.getPath('userData'),
       createArchiveCorrectionUtilityProcess,
       storageDiagnostics,
-      readAdminRoster: async () => {
-        const settings = await settingsStore.loadAppSettings()
-        return settings.missionDefaults.adminRoster
-      },
       onCoverageChanged: (missionId, changeSeq, deliveryId) => {
         // Only the opaque renderer-generated token may accompany a revision.
         const event = { missionId, changeSeq }
@@ -2585,6 +2606,17 @@ async function startElectronApp(startupWatchdog) {
       },
     }),
   )
+  const adminAuthority = createAdminAuthority({
+    userDataPath,
+    settingsAccess,
+    readMission: missionStore.getMission,
+    readSubject: missionStore.readClosedEditSubject,
+    readMissingHistory: missionStore.readMissingHistory,
+    readConnection: async () => (await settingsStore.loadRuntimeBootstrapSettings(true)).trackingConfig ?? null,
+    log: (entry) => appendRuntimeEvent(runtimeLog, entry),
+  })
+  for (const event of ['suspend', 'lock-screen']) powerMonitor?.on?.(event, adminAuthority.revokeAll)
+  electronRuntimeContext.adminAuthority = adminAuthority
   const rendererTeardownCoordinator = createRendererTeardownCoordinator({
     ipcMain,
     missionStore,

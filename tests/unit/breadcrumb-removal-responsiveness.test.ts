@@ -69,8 +69,11 @@ it('removes, reads and puts back the most breadcrumbs allowed without holding up
     }
     const preview = await held(() => store.previewBreadcrumbRemoval({ missionId, mode: 'inside_shape', shape: [[-9.1, 51.9], [-8.9, 51.9], [-8.9, 52.1], [-9.1, 52.1]] }))
     expect(preview.value.positionCount).toBe(PEOPLE * EACH)
+    const describeRemoval = await held(() => store.readClosedEditSubject('breadcrumb_removal', { missionId, token: preview.value.token }))
     const confirm = await held(() => store.confirmBreadcrumbRemoval({ missionId, token: preview.value.token, reason: 'Synthetic' }))
     const read = await held(() => store.readBreadcrumbRemovals(missionId))
+    const describeRestore = await held(() => store.readClosedEditSubject('breadcrumb_restore', { missionId, removalId: confirm.value.removalId }))
+    expect(describeRestore.value.positionCount).toBe(PEOPLE * EACH)
     expect(read.value.hiddenCount).toBe(PEOPLE * EACH)
 
     // What the window does with the answer, one step at a time.
@@ -120,6 +123,7 @@ it('removes, reads and puts back the most breadcrumbs allowed without holding up
     const steps = {
       pieces,
       preview: preview.longest, confirm: confirm.longest, read: read.longest,
+      describeRemoval: describeRemoval.longest, describeRestore: describeRestore.longest,
       index: step(() => createRemovedTrails(read.value)),
       cuts: step(() => { for (let person = 0; person < PEOPLE; person += 1) cuts(`d${person}`) }),
       line, poll, reread, idle,

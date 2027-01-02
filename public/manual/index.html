@@ -841,6 +841,25 @@
             mission so its earlier tracks can load, then finish it. For other
             refusals, fix or wait, then try again. Do not treat a refused Finish as a cosmetic error.
           </div>
+          <h3 id="lost-history">If a tracker's earlier tracks are gone for good</h3>
+          <p>
+            <strong>Desktop app only, and rare.</strong> For example, someone deleted the tracker from the tracking server during the
+            search. Waiting and <strong>Try again</strong> then never help. First ask whoever runs the server to look for the
+            tracks and for a copy. If there is none, one <a href="#admin-sign-off">admin</a> can finish the search without them:
+          </p>
+          <ol>
+            <li>On the refused Finish message, press <strong>Is it gone for good?</strong> SAR Tracker asks the server itself and lists what is missing.</li>
+            <li>If it says <strong>Not allowed yet</strong>, do what it says and press <strong>Check again</strong>. The server must refuse that tracker at least 3 times over 15 minutes. That time starts again if you close the app, change the login, or the server refuses other trackers too, refuses everyone's current positions or changes its answer. You can press <strong>Keep the search running</strong> while it asks.</li>
+            <li>Enter how the loss was confirmed (who you asked, what they checked, when) and why you are finishing without it.</li>
+            <li>The admin checks the details, chooses their name and types their own passphrase. SAR Tracker then asks the server once more. The search keeps recording during this, and you can still press <strong>Keep the search running</strong>. If the answer is the same, the search finishes. If the login, the connection or the server fails, the server refuses anything else, any of the missing time loads, more goes missing, or the computer locks or sleeps before the search is saved as finished, it does not finish: check again and sign again.</li>
+          </ol>
+          <ul>
+            <li><strong>Never for</strong> an internet fault, a refused login, a server that is down, replaced or refusing every tracker, unsaved or damaged evidence, or a GPX import that has not finished.</li>
+            <li>SAR Tracker <strong>cannot prove the loss</strong>. A tracker hidden from your login looks the same as a deleted one. The record is the admin's own statement.</li>
+            <li>The search always shows a warning in Mission Governance and at the top of Review, including Replay, its archive and after a restore. It cannot be removed, and the search's history is never called complete.</li>
+            <li>It needs another tracker with saved positions on the server in every part of the missing time (parts of up to 2 hours). Otherwise a server that lost everyone's history would look the same. If there is none, or the server still has part of the missing time, this stays off and the search stays open. Contact SAR Tracker support.</li>
+            <li>After a restart, press <strong>Resume</strong> first. <strong>Finish it, start new</strong> does not offer this.</li>
+          </ul>
 
           <h3 id="mission-recovery">If the app restarts or crashes</h3>
           <figure class="screenshot">
@@ -1032,14 +1051,14 @@
             <li>Tracking always shows how many breadcrumbs are removed. A gap does not mean nobody went there. Tick <strong>Show removed breadcrumbs in grey</strong> to check them.</li>
             <li>To undo, find the removal in the list and press <strong>Put back on the map</strong>. This still works after a restart. The audit log keeps both steps and the reason.</li>
             <li><strong>Not removed</strong> means the save failed and the map is unchanged. Your choice and reason are kept. Press <strong>Remove</strong> again.</li>
-            <li><strong>This preview is out of date</strong> means other breadcrumbs were removed or put back since the preview, or the app restarted. Press <strong>Preview</strong> again.</li>
-            <li>If a chosen search area is redrawn or taken off the map after the preview, nothing is removed. Untick an area that has gone, check the rest, and press <strong>Preview</strong> again.</li>
+            <li><strong>This preview is out of date</strong> means other breadcrumbs were removed or put back since the preview, or the app restarted. Press <strong>Preview</strong> again. The same applies if a search pass is saved, or a person in the preview is renamed.</li>
+            <li>If a chosen search area is redrawn, renamed or taken off the map after the preview, nothing is removed. Untick an area that has gone, check the rest, and press <strong>Preview</strong> again.</li>
             <li>If the list of removed breadcrumbs cannot be read, live trail lines are hidden, because a line could run through breadcrumbs that were removed. Current positions stay on the map. Press <strong>Retry</strong> under <strong>Removed breadcrumbs</strong>. The lines also hide for a moment while the list loads.</li>
             <li>After a restart, resume the mission before you remove or put back breadcrumbs.</li>
             <li>A breadcrumb exactly on the edge of an area counts as inside it, including the edge of a hole. One click can choose several people if they share exactly the same spot; the preview names them.</li>
-            <li><strong>A saved removal is damaged</strong> means its breadcrumbs are back on the map. Put it back from the list, then remove them again.</li>
+            <li><strong>A saved removal is damaged</strong> means its breadcrumbs are back on the map. Put it back from the list, then remove them again. After Finish, the two admins are told that putting it back only clears the warning, and the audit log says the same.</li>
             <li>The fallback map cannot take clicks. Use search areas there.</li>
-            <li>After a mission is finished, unlock it for correction first. The same controls then appear in <strong>Review</strong> under the mission details, with a small sketch instead of the live map.</li>
+            <li>After a mission is finished, the same controls are in <strong>Review</strong> under the mission details, with a small sketch instead of the live map. Anyone can preview. <a href="#admin-sign-off">Two admins must approve</a> each removal, and again each time breadcrumbs are put back. They see how many breadcrumbs, whose, when and how they were chosen. For an undo, whose, when and how many come from the recorded positions. If the saved summary disagrees with them, a warning says so. If the search is locked or archived, two admins must reopen or restore it first.</li>
             <li>This does not change imported GPX tracks.</li>
           </ul>
           <p><strong>In Replay</strong>, the map shows breadcrumbs as they were at the time you choose. It says how many had been removed by then, and how many were removed later. Tick the boxes to show the first or hide the second. Replay warns you if a removal record is damaged, or if the laptop clock was put back around a removal, because it then cannot be sure what the map showed.</p>
@@ -1675,6 +1694,7 @@
             be in the future. Finished missions show these records but do not accept new ones. The one
             exception is a correction: after an audited unlock of a locked mission, or an archive restore for
             correction, new records may be entered until the corrected archive is finalized.
+            <a href="#admin-sign-off">Two admins must approve</a> each one.
           </p>
           <p>
             After you press Record, the form is locked and shows <strong>Saving</strong> until the save finishes,
@@ -1785,13 +1805,13 @@
             <figcaption>An archive open in Review. The Restore for correction form is on the left.</figcaption>
           </figure>
           <p>
-            <strong>Restore for correction</strong> needs an authorizing admin and a reason. It opens a new live
+            <strong>Restore for correction</strong> needs a reason, then <a href="#admin-sign-off">two admins must approve</a>. If they do not, the archive stays open and nothing changes. It opens a new live
             revision; the earlier archive is never changed. If Review then says <strong>Mission panel not
             updated</strong>, the Mission panel may still show the old status. Press <strong>Refresh</strong> in
             Review until the notice goes. If a photo file is removed or changed while the restore
             runs, or is recorded under the wrong photo ID, the restore stops and the mission stays locked. Do not open, move or edit
             the mission's photo files outside SAR Tracker during a restore: a change in its last moments cannot be detected. <strong>Admin Unlock</strong> on the Governance card
-            also needs a named admin and a reason. Use both only when your coordinator tells you to.
+            also needs a reason and two admins. Use both only when your coordinator tells you to.
             If SAR Tracker says the <strong>photo or marker records do not match the mission's history</strong>, the restore
             stops, or the restored mission will not open or archive, because a photo or marker could be shown in the wrong
             place. Beside <strong>Storage</strong>, the Mission panel and Saved Mission Archives say
@@ -1822,8 +1842,8 @@
             that needs repair</strong> (pending or damaged records): Archive &amp; Lock stays blocked until it
             is saved or the storage is repaired. An admin <em>cannot</em> wave this through. <strong>A known
             loss</strong> that can never be recovered (for example after a crash): the mission is marked so it
-            can never claim to be Complete or 100%. To archive anyway, a named admin records the gap after
-            Finish. If a further loss happens later, the earlier record no longer counts and Archive is
+            can never claim to be Complete or 100%. To archive anyway, one <a href="#admin-sign-off">admin</a> signs for the gap
+            with their own passphrase after Finish. If a further loss happens later, the earlier record no longer counts and Archive is
             blocked again until an admin records the new one.
           </p>
           <p>
@@ -1835,18 +1855,18 @@
           </p>
           <div class="shot-row">
             <figure class="screenshot narrow">
-              <img src="assets/evidence-gap-no-admin.png" alt="Acknowledge Known Evidence Loss dialog saying no admin roster members are configured" />
-              <figcaption>No admin set up yet: the record button is off and it offers <strong>Open Admin Roster Settings</strong>.</figcaption>
+              <img src="assets/evidence-gap-no-admin.png" alt="Acknowledge Known Evidence Loss dialog saying no admin is set up on this computer" />
+              <figcaption>No admin set up yet: the record button is off and it offers <strong>Open Admin Sign-off Settings</strong>.</figcaption>
             </figure>
             <figure class="screenshot narrow">
-              <img src="assets/evidence-gap-acknowledge.png" alt="Acknowledge Known Evidence Loss dialog with an admin chosen and an Evidence Loss Record box" />
-              <figcaption>With an admin: choose them, describe what happened, press <strong>Record Gap &amp; Allow Archive</strong>.</figcaption>
+              <img src="assets/evidence-gap-acknowledge.png" alt="Acknowledge Known Evidence Loss dialog with an Evidence Loss Record box" />
+              <figcaption>Describe what happened and press <strong>Record Gap &amp; Allow Archive</strong>. One admin then signs with their own passphrase.</figcaption>
             </figure>
           </div>
           <p>
             This records who accepted the gap. It does not restore evidence, and the warning stays with the
-            mission. If the admin list is empty, add the admin in <strong>Settings → Mission defaults → Admin roster</strong>,
-            press <strong>Save &amp; Close</strong>, and you return to the same dialog with your typing kept.
+            mission. If no admin is set up, set one up in <strong>Settings → Mission defaults → Admin sign-off</strong>
+            and close Settings. You return to the same dialog with your typing kept. A name on the Admin roster is not enough.
           </p>
         </section>
 
@@ -1888,6 +1908,35 @@
             This protects one computer with a shared passphrase. It is not a personal login, does not show who made a change, and does
             not stop someone who can edit the app's files.
           </p>
+          <h3 id="admin-sign-off">Two admins for changes to a closed search</h3>
+          <p>
+            <strong>Desktop app only.</strong> Once a search is finished, locked or archived, <strong>two different admins</strong> must
+            approve every change to it, at the same computer. This includes the name or times of a search day, removing breadcrumbs from the map or putting them back, reopening a locked
+            search, restoring an archive, and undoing an earlier change. No internet is needed. Running searches, an ordinary Finish and tracking never ask.
+          </p>
+          <p><strong>Set up, once on each computer:</strong></p>
+          <ol>
+            <li>Set up and unlock <a href="#settings-protection">settings protection</a>. Open <strong>Settings → Mission defaults → Admin sign-off</strong>.</li>
+            <li>Press <strong>Add an admin</strong> and enter their name. That person then chooses their own passphrase (at least 12 characters), writes down their own recovery code and types it back.</li>
+            <li>Repeat with a second person. Until there are two, closed searches cannot be changed. Set up at least three.</li>
+          </ol>
+          <p><strong>The first two rely on the team lead.</strong> The app cannot check that they are two different people, so both should be there. After that, adding an admin needs two existing admins. The settings passphrase alone is not enough, and being on the Admin roster gives no approval.</p>
+          <p><strong>Approve a change:</strong></p>
+          <ol>
+            <li>Make the change as usual. A window lists everything that will change, with days, people and tracks by name.</li>
+            <li>Enter the reason. The first admin chooses their name and types their own passphrase, then the second does the same.</li>
+            <li>Press <strong>Do not change it</strong> or Escape to stop. Nothing changes and what you typed is kept.</li>
+          </ol>
+          <ul>
+            <li>An approval covers <strong>that one change</strong>, once. It ends after 10 minutes, when anything else in the search changes, when the computer sleeps or its screen locks, or when the app closes. Reopening a search does not allow the changes after it: each needs both admins.</li>
+            <li>Review shows each approval with both names, the time and the reason. Records of searches reopened by earlier versions keep the one name saved then.</li>
+            <li>GPX files and photos cannot be added to a closed search.</li>
+            <li>Ending a search day saves the time you pressed the button, not the time of the approval. When you move a helicopter on a closed search, enter its <strong>Last Update</strong> time.</li>
+            <li><strong>One admin is enough</strong> for two things that change nothing already saved: accepting a <a href="#archive">known loss of evidence</a>, and finishing a search whose <a href="#lost-history">tracker history is gone for good</a> (that signature lasts 5 minutes).</li>
+            <li><strong>Forgotten passphrase:</strong> press that button beside your name and use your recovery code. It works once and you get a new one.</li>
+            <li><strong>Lost both:</strong> two <em>other</em> admins must approve a new passphrase. With only two admins set up, one who loses both needs SAR Tracker support.</li>
+            <li><strong>Sign-off files missing or damaged:</strong> closed searches stay closed. Contact SAR Tracker support. Do not delete files from the data folder.</li>
+          </ul>
           <h3 id="temporary-login">Tracking login fails during a search</h3>
           <p>
             If the tracking server refuses the saved password, or the saved password cannot be read, anyone can keep the search
@@ -1949,7 +1998,7 @@
             <figcaption>Mission defaults.</figcaption>
           </figure>
           <ul>
-            <li><strong>Coordinator roster</strong> and <strong>Admin roster</strong>: names, one per line (commas also work). Coordinators are the people named in your records. Admins can record evidence gaps and unlock missions. These are lists of names for the record; they are not passwords. Once <a href="#settings-protection">settings protection</a> is set up, changing them needs the team passphrase.</li>
+            <li><strong>Coordinator roster</strong> and <strong>Admin roster</strong>: names, one per line (commas also work). Coordinators are the people named in your records. The Admin roster is only a list for your records: it lets nobody sign anything. Being on it does not let anyone change a closed search: that needs <a href="#admin-sign-off">admin sign-off</a>. These are lists of names for the record; they are not passwords. Once <a href="#settings-protection">settings protection</a> is set up, changing them needs the team passphrase.</li>
             <li><strong>Stationary attention window</strong> (minutes) and <strong>movement floor</strong> (metres): defaults 20 and 15. Change them only on purpose.</li>
           </ul>
           <h3>Mapping</h3>
@@ -2137,7 +2186,7 @@
           </ul>
           <h3>Limits of this beta</h3>
           <ul>
-            <li>Coordinator and admin rosters are lists of names for the record. They are not logins. Until <a href="#settings-protection">settings protection</a> is set up, anyone who can open Settings can change them. Anyone using this computer can still pick a listed admin's name to unlock a finished mission.</li>
+            <li>Coordinator and admin rosters are lists of names for the record. They are not logins. Until <a href="#settings-protection">settings protection</a> is set up, anyone who can open Settings can change them. Changing a closed search needs <a href="#admin-sign-off">two admins with their own passphrases</a>. Recording an evidence gap still uses a name picked from the list, which does not prove who picked it.</li>
             <li>Replay reconstructs what was <em>known</em> at a time. It does not reproduce your old screen layout or zoom.</li>
             <li>Archive encryption protects the archive file, not the live database, and archive steps use temporary readable copies (see <a href="#archive">Archive and lock</a>).</li>
             <li>Only Linux desktop betas are produced by the release pipeline. Windows and macOS builds are supplied separately, and signing and notarizing are still open work.</li>

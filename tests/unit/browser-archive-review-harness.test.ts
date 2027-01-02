@@ -2,6 +2,7 @@
 
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { approveInBrowser } from './helpers/browser-admin-approval'
 import {
   createBrowserArchiveReviewHarness,
 } from '../../src/features/browser-validation/browser-archive-review-harness'
@@ -172,11 +173,12 @@ describe('browser-validation archive review harness [DON-253 / BCP-16]', () => {
       passphrase: PASSPHRASE,
       recoveryCode: firstIssuance.recoveryCode,
     })
+    const stopApproving = approveInBrowser('Duty Admin', 'Second Admin')
     await store.unlockFinalizedMission({
       mission_id: mission.id,
-      admin_name: 'Duty Admin',
       reason: 'Create a second synthetic archive revision.',
     })
+    stopApproving()
     const secondIssuance = await store.issueMissionArchiveRecoveryCode(mission.id)
     const second = await store.finalizeMission(mission.id, {
       operationId: secondIssuance.operationId,

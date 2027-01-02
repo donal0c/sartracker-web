@@ -4,6 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { AdminApprovalRefused } from '../../src/features/admin-sign-off/admin-approval'
 import type {
   Mission,
   MissionArchiveInfo,
@@ -311,15 +312,26 @@ describe('Mission archive review operator UI [DON-253 / BCP-16]', () => {
     }))
 
     expect(query('[data-testid="archive-review-restore-correction"]')).not.toBeNull()
-    expect(query('[data-testid="archive-review-correction-admin"]')).not.toBeNull()
+    // A typed name proves nothing; two admins approve after this step.
+    expect(query('[data-testid="archive-review-correction-admin"]')).toBeNull()
     expect(query('[data-testid="archive-review-correction-reason"]')).not.toBeNull()
-    changeInput('archive-review-correction-admin', 'Duty Admin')
     changeInput('archive-review-correction-reason', 'Correct a recorded clue.')
     await clickAndFlush('archive-review-restore-correction')
     expect(restore).toHaveBeenCalledWith({
-      admin_name: 'Duty Admin',
       reason: 'Correct a recorded clue.',
     })
+  })
+
+  it('says plainly that two admins did not approve, not that the restore failed [DON-220]', async () => {
+    renderControl(createControlProps({
+      phase: 'open', activeSession: V2_SESSION,
+      onRestoreForCorrection: vi.fn().mockRejectedValue(new AdminApprovalRefused('Not changed. Two admins did not approve it.')),
+    }))
+    changeInput('archive-review-correction-reason', 'Correct a recorded clue.')
+    await clickAndFlush('archive-review-restore-correction')
+    expect(text()).toContain('Not changed. Two admins did not approve it.')
+    expect(text()).not.toContain('failed safely')
+    expect(input('archive-review-correction-reason').value).toBe('Correct a recorded clue.')
   })
 
   it.each(['close', 'resume'])('drops the old restore warning after %s', async mode => {
@@ -327,7 +339,6 @@ describe('Mission archive review operator UI [DON-253 / BCP-16]', () => {
       phase: 'open', activeSession: V2_SESSION,
       onRestoreForCorrection: vi.fn().mockRejectedValue(new Error('private detail')),
     }))
-    changeInput('archive-review-correction-admin', 'Duty Admin')
     changeInput('archive-review-correction-reason', 'Correct a recorded clue.')
     await clickAndFlush('archive-review-restore-correction')
     expect(text()).toContain('Archive correction restore failed safely.')
@@ -343,14 +354,13 @@ describe('Mission archive review operator UI [DON-253 / BCP-16]', () => {
 
   it('clears correction authority and reason when the open session identity changes', async () => {
     renderControl(createControlProps({ activeSession: V2_SESSION }))
-    changeInput('archive-review-correction-admin', 'Duty Admin')
     changeInput('archive-review-correction-reason', 'Correct a recorded clue.')
     renderControl(createControlProps({ activeSession: {
       ...V2_SESSION,
       sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     } }))
     await act(async () => { await Promise.resolve() })
-    expect(input('archive-review-correction-admin').value).toBe('')
+    expect(input('archive-review-correction-reason').value).toBe('')
     expect(input('archive-review-correction-reason').value).toBe('')
     expect(button('archive-review-restore-correction').disabled).toBe(true)
   })

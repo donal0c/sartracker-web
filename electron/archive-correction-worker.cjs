@@ -7,6 +7,7 @@ const { rehydrateMissionFromSnapshot } = require('./archive-rehydrate.cjs')
 const { rewriteAttachmentReferences } = require('./archive-correction-attachment-references.cjs')
 const { assertCorrectionCanBeArchivedAgain } = require('./archive-correction-rearchive-limit.cjs')
 const { PHOTO_RECORDS_CONFLICT, assertCorrectionUnlockReadable, serializeCorrectionUnlockDetails } = require('./archive-correction-unlock-event.cjs')
+const { approvalEvidence, isApprovalEvidence } = require('./closed-edit-authority.cjs')
 const {
   deriveArchiveLifecycleEventId,
   readCurrentMissionFinalizationBoundary,
@@ -170,8 +171,7 @@ async function runCorrection(request) {
           request.missionId,
           timestamp,
           serializeCorrectionUnlockDetails({
-            admin_name: request.adminName,
-            reason: request.reason,
+            ...approvalEvidence({ ...request.approval, reason: request.reason }),
             restored_from_archive_id: request.archiveId,
             archive_correction_operation_id: request.operationId,
             attachment_reference_relocations: attachmentReferenceRelocations,
@@ -399,7 +399,7 @@ function validateStartEnvelope(message) {
 /** Validates all archive-provided mapping data before creating any directory or bytes. */
 function validateCorrectionRequest(request) {
   const keys = [
-    'adminName', 'archiveId', 'attachmentDirectory', 'attachmentMappings', 'databaseDirectory', 'databaseName',
+    'adminName', 'approval', 'archiveId', 'attachmentDirectory', 'attachmentMappings', 'databaseDirectory', 'databaseName',
     'expectedIdentity', 'expectedSha256', 'faultInjection', 'finalizedEpoch', 'missionId',
     'operationId', 'reason', 'snapshotPath',
   ]
@@ -418,6 +418,7 @@ function validateCorrectionRequest(request) {
     || !IDENTIFIER.test(request.archiveId ?? '')
     || !IDENTIFIER.test(request.operationId ?? '')
     || typeof request.adminName !== 'string' || request.adminName.length < 1
+    || !isApprovalEvidence(request.approval) || request.approval.approvers[0].admin_name !== request.adminName
     || typeof request.reason !== 'string' || request.reason.length < 1
     || !SHA256.test(request.expectedSha256 ?? '')
     || !validSnapshotIdentity(request.expectedIdentity)

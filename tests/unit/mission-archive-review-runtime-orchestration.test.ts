@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { AdminApprovalRefused } from '../../src/features/admin-sign-off/admin-approval'
 import type {
   Mission,
   MissionArchiveInfo,
@@ -630,7 +631,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
     harness.switchMissionReviewSource.mockClear()
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Correct a recorded clue.',
     })).resolves.toBeUndefined()
     expect(restoreMissionForCorrection).toHaveBeenCalledWith({
@@ -638,7 +638,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       archiveId: VERIFIED_V2_ID,
       operationId: OPERATION_ID,
       sessionId: SESSION_ID,
-      admin_name: 'Duty Admin',
       reason: 'Correct a recorded clue.',
     })
     expect(harness.close).toHaveBeenCalledOnce()
@@ -696,7 +695,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     harness.switchMissionReviewSource.mockClear()
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Retain committed correction evidence recovery.',
     })).rejects.toThrow(/renderer evidence recovery/iu)
     expect(harness.restoreMissionForCorrection).toHaveBeenCalledOnce()
@@ -765,7 +763,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Do not trust unauthenticated correction metadata.',
     })).rejects.toThrow(/failed safely/iu)
     expect(harness.close).toHaveBeenCalledOnce()
@@ -775,6 +772,22 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       activeSession: null,
       recoveryRequired: 'live_source_resume',
     })
+  })
+
+  it('keeps the open archive usable when two admins do not approve [DON-220]', async () => {
+    const restoreMissionForCorrection = vi.fn()
+      .mockRejectedValueOnce(new AdminApprovalRefused('Not changed. Two admins did not approve it.'))
+    const harness = createHarness({ restoreMissionForCorrection })
+    const controller = await startMissionArchiveReviewRuntime(harness.dependencies)
+    await controller.openArchive({ archiveId: VERIFIED_V2_ID, containerVersion: 2, slotType: 'passphrase', secret: SECRET })
+
+    await expect(controller.restoreForCorrection({ reason: 'Correct one marker.' })).rejects.toThrow(/did not approve/u)
+    expect(harness.close).not.toHaveBeenCalled()
+    expect(harness.latestState()).toMatchObject({
+      phase: 'open', activeSession: { archiveId: VERIFIED_V2_ID }, recoveryRequired: 'none', error: null,
+    })
+    await controller.closeArchiveReview()
+    expect(harness.close).toHaveBeenCalledOnce()
   })
 
   it.each([
@@ -789,7 +802,7 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       archiveId: VERIFIED_V2_ID, containerVersion: 2, slotType: 'passphrase', secret: SECRET,
     })
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin', reason: 'Correct one marker.',
+      reason: 'Correct one marker.',
     })).rejects.toThrow(expected)
     expect(harness.latestState().error).toMatch(expected)
     expect(harness.latestState().error).not.toMatch(/private detail/iu)
@@ -806,7 +819,7 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       archiveId: VERIFIED_V2_ID, containerVersion: 2, slotType: 'passphrase', secret: SECRET,
     })
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin', reason: 'Interrupted by a callout.',
+      reason: 'Interrupted by a callout.',
     })).rejects.toThrow(/interrupted/iu)
     const { error } = harness.latestState()
     expect(error).toMatch(/wait.*if still blocked.*restart SAR Tracker.*support bundle/iu)
@@ -835,7 +848,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Keep the attachment custody fence visible.',
     })).rejects.toThrow(/custody|recovery|failed safely/iu)
     expect(harness.close).not.toHaveBeenCalled()
@@ -874,7 +886,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Keep custody recovery visible after IPC cleanup.',
     })).rejects.toThrow(/custody|recovery/iu)
     expect(close).not.toHaveBeenCalled()
@@ -898,7 +909,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     harness.switchMissionReviewSource.mockRejectedValueOnce(new Error('live source unavailable'))
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Correct a recorded clue.',
     })).rejects.toThrow(/failed safely/iu)
     expect(harness.close).toHaveBeenCalledTimes(2)
@@ -925,7 +935,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Correct a recorded clue.',
     })).rejects.toThrow(/failed safely/iu)
     expect(harness.latestState()).toMatchObject({
@@ -962,7 +971,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Reopen renderer evidence after cleanup retry.',
     })).rejects.toThrow(/custody|failed safely/iu)
     expect(harness.close).toHaveBeenCalledOnce()
@@ -1004,7 +1012,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Reopen evidence after a later plaintext cleanup retry.',
     })).rejects.toThrow(/plaintext cleanup|failed safely/iu)
     expect(harness.latestState()).toMatchObject({
@@ -1054,7 +1061,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Retain correction recovery until evidence reopens.',
     })).rejects.toThrow()
     expect(harness.close).toHaveBeenCalledOnce()
@@ -1108,7 +1114,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       secret: SECRET,
     })
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Keep correction evidence fenced until the audit commits.',
     })).rejects.toThrow(/plaintext cleanup|failed safely/iu)
 
@@ -1156,7 +1161,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       secret: SECRET,
     })
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Retain evidence recovery across live-source failure.',
     })).rejects.toThrow(/plaintext cleanup|failed safely/iu)
     harness.switchMissionReviewSource.mockRejectedValueOnce(new Error('live source unavailable'))
@@ -1204,7 +1208,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       secret: SECRET,
     })
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Dispose only after correction evidence recovery.',
     })).rejects.toThrow(/plaintext cleanup|failed safely/iu)
 
@@ -1246,7 +1249,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Retain custody recovery after plaintext cleanup.',
     })).rejects.toThrow(/custody|recovery/iu)
     expect(harness.close).toHaveBeenCalledOnce()
@@ -1289,7 +1291,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Retain custody recovery through a later cleanup retry.',
     })).rejects.toThrow(/plaintext cleanup/iu)
     expect(harness.latestState()).toMatchObject({
@@ -1347,7 +1348,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       secret: SECRET,
     })
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Clear custody recovery only from the durable live projection.',
     })).rejects.toThrow(/plaintext cleanup/iu)
 
@@ -1398,7 +1398,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       secret: SECRET,
     })
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Do not reopen a newly finalized mission.',
     })).rejects.toThrow(/custody|recovery/iu)
 
@@ -1443,7 +1442,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       secret: SECRET,
     })
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Retain custody without a fresh authoritative projection.',
     })).rejects.toThrow(/custody|recovery/iu)
 
@@ -1469,7 +1467,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       secret: SECRET,
     })
     const correction = controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Join the correction terminal before closing Review.',
     })
     await vi.waitFor(() => expect(harness.restoreMissionForCorrection).toHaveBeenCalledOnce())
@@ -1520,7 +1517,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       secret: SECRET,
     })
     const correction = controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Join the correction terminal before disposing Review.',
     })
     await vi.waitFor(() => expect(harness.restoreMissionForCorrection).toHaveBeenCalledOnce())
@@ -1615,13 +1611,11 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
       secret: SECRET,
     })
     const first = controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'First correction.',
     })
     await vi.waitFor(() => expect(harness.restoreMissionForCorrection).toHaveBeenCalledOnce())
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Second correction must not overlap.',
     })).rejects.toThrow(/correction.*active|active.*correction/iu)
     expect(harness.restoreMissionForCorrection).toHaveBeenCalledOnce()
@@ -1647,7 +1641,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     await vi.waitFor(() => expect(harness.close).toHaveBeenCalledOnce())
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'A closing Review must not admit correction work.',
     })).rejects.toThrow(/active work|closing|archive review/iu)
     expect(harness.restoreMissionForCorrection).not.toHaveBeenCalled()
@@ -2266,7 +2259,6 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
 
     await expect(controller.restoreForCorrection({
-      admin_name: 'Duty Admin',
       reason: 'Retain custody through the mutation-audit retry path.',
     })).rejects.toThrow(/plaintext cleanup|failed safely/iu)
     await expect(controller.closeArchiveReview()).rejects.toThrow(/audit|failed safely/iu)

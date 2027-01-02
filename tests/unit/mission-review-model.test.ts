@@ -173,6 +173,25 @@ describe('mission review model', () => {
     expect(row?.description).toMatch(description)
   })
 
+  it.each([
+    ['closed_edit_approved', {
+      change: 'Rename a search day', lines: ['Search: Synthetic', 'label: Day 1 → Day one'], reason: 'Wrong name.',
+      admin_name: 'Admin One', approvals: [{ admin_name: 'Admin One' }, { admin_name: 'Admin Two' }],
+    }, 'Closed Search Change Approved', 'Rename a search day; label: Day 1 → Day one. Admins: Admin One and Admin Two (Wrong name.).'],
+    ['mission_unlocked', { admin_name: 'Admin One', reason: 'Fix a marker', approvals: [{ admin_name: 'Admin One' }, { admin_name: 'Admin Two' }] },
+      'Mission Unlocked', 'Mission unlocked for correction. Admin: Admin One and Admin Two (Fix a marker).'],
+    ['mission_unlocked', { admin_name: 'Roster Name', reason: 'Older record' },
+      'Mission Unlocked', 'Mission unlocked for correction. Admin: Roster Name (Older record).'],
+    ['closed_edit_approved', {}, 'Closed Search Change Approved', 'Change to a closed search. Admins: not recorded.'],
+  ])('names everyone who approved %s [DON-220]', (eventType, details, title, description) => {
+    const [row] = buildMissionReviewSnapshot({
+      mission: createMission(), info: createStoreInfo(), markers: [], devices: [],
+      breadcrumbCount: 0, drawings: [], helicopters: [], gpxImports: [], layerMetadata: [],
+      events: [createEvent(eventType, details)],
+    }).eventRows
+    expect(row).toMatchObject({ title, description })
+  })
+
   it('builds a valid snapshot with zero data', () => {
     const snapshot = buildMissionReviewSnapshot({
       mission: createMission(),
@@ -218,6 +237,19 @@ describe('mission review model', () => {
       expect.stringMatching(/retired.*history retained/i),
       expect.stringMatching(/retired.*history retained/i),
       expect.stringMatching(/GPX Import Retired.*retired.*evidence retained/i),
+    ])
+  })
+
+  it('does not say that undoing a damaged removal put breadcrumbs back [DON-220]', () => {
+    const snapshot = buildMissionReviewSnapshot({
+      mission: createMission(), info: createStoreInfo(), markers: [], devices: [], breadcrumbCount: 0, drawings: [], gpxImports: [], layerMetadata: [],
+      events: [
+        createEvent('breadcrumbs_restored', { removal_id: 'r', position_count: 3 }),
+        createEvent('breadcrumbs_restored', { removal_id: 'r', position_count: null, damaged: true }),
+      ],
+    })
+    expect(snapshot.eventRows.map((row) => row.description)).toEqual([
+      '3 breadcrumbs put back on the map.', 'Damaged removal record cleared. It was hiding no breadcrumbs.',
     ])
   })
 

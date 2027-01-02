@@ -6,6 +6,7 @@ const {
   normalizeArchiveVerificationProofForIdentity,
 } = require('./archive-envelope.cjs')
 const { canonicalJson } = require('./archive-container.cjs')
+const { MAX_CORRECTION_REASON_BYTES } = require('./correction-reason-limit.cjs')
 const { withPinnedCustodyFileIdentity } = require('./archive-custody-file.cjs')
 const {
   startArchiveCustodyReconciliation,
@@ -1088,7 +1089,7 @@ function createArchiveRegistry({
         )
       }
       const authority = normalizeText(input.authority, 'Supplement authority', 200)
-      const reason = normalizeText(input.reason, 'Supplement reason', 4_000)
+      const reason = normalizeText(input.reason, 'Supplement reason', MAX_CORRECTION_REASON_BYTES)
       const createdAt = normalizeTimestamp(input.createdAt, 'Supplement creation time')
       const auditEventId = normalizeId(input.auditEventId, 'Supplement audit event ID')
       const transaction = db.transaction(() => {
