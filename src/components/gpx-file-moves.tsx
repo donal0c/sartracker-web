@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { folderName, folderPrefix } from '../features/gpx/gpx-area-folders'
+import { folderName, folderPrefix, suggestedAreaFolder } from '../features/gpx/gpx-area-folders'
 import { beginGpxAction, recordGpxActionResult, useGpxStore } from '../features/gpx/gpx-store'
 import type { GpxFileMove } from '../features/gpx/gpx-source-state'
 import { useMissionStore } from '../features/mission/mission-store'
@@ -7,16 +7,9 @@ import { useMissionStore } from '../features/mission/mission-store'
 const button = 'rounded border border-stone-500 px-2 py-1 font-semibold disabled:opacity-50'
 const field = 'w-full rounded border border-stone-500 bg-stone-950 p-1'
 
-/** Only a delimited prefix and exactly one matching name may suggest a destination. */
-function suggestedFolder(source: string, folders: readonly string[]) {
-  const prefix = /^(SA[0-9]+)(?=[._ -])/iu.exec(folderName(source))?.[1]?.toUpperCase()
-  const matches = folders.filter(name => name.toUpperCase() === prefix)
-  return matches.length === 1 ? matches[0] : undefined
-}
-
 /** A deliberate move applies to one exact source path, even when other files share its evidence. */
-export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
-  missionId: string; root: string; disabled: boolean; move: GpxFileMove; folders: readonly string[] | undefined
+export function GpxFileMoves({ missionId, root, disabled, move, folders, incomplete }: {
+  missionId: string; root: string; disabled: boolean; move: GpxFileMove; folders: readonly string[] | undefined; incomplete?: boolean | undefined
 }) {
   const records = useGpxStore(state => state.gpxSources)
   const held = new Set(useGpxStore(state => state.heldGpxIds))
@@ -60,7 +53,8 @@ export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
   })
   const chosen = files.find(item => item.file === source)
   const options = ['', ...(folders ?? [])].filter(name => source !== folderPrefix(name ? prefix + name : root) + folderName(source))
-  const suggestion = suggestedFolder(source, options)
+  // A partial list cannot rule out a second match. Manual choice stays available.
+  const suggestion = incomplete ? undefined : suggestedAreaFolder(source, root, folders ?? [])
   const unavailable = disabled || busy || !controller
 
   /** Commit is a separate action. A closed panel never loses its result. */
