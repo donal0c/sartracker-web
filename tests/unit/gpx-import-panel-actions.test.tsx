@@ -92,6 +92,44 @@ describe('GPX operator action results [DON-274]', () => {
     act(() => useGpxStore.setState({ gpxSources: {}, areaRoot: null }))
   })
 
+  it.each([
+    { title: 'offers a descriptive folder', file: '/tracks/SA1-eoc.gpx', names: ['SA1-Reeks', 'SA10', 'SA1X'], offer: 'SA1-Reeks' },
+    { title: 'refuses plain and descriptive matches', file: '/tracks/SA1-eoc.gpx', names: ['SA1', 'SA1-Reeks'] },
+    { title: 'counts the folder already holding the file', file: '/tracks/SA1-Reeks/SA1-eoc.gpx', names: ['SA1', 'SA1-Reeks'] },
+    { title: 'refuses a partial folder list', file: '/tracks/SA1-eoc.gpx', names: ['SA1'], incomplete: true },
+    { title: 'refuses when the watched folder already matches', watched: '/tracks/SA1', file: '/tracks/SA1/SA1-eoc.gpx', names: ['SA1-Reeks'] },
+  ])('$title and keeps manual choice, preview and confirmation [DON-536]', async ({ file, names, incomplete = false, offer, watched = '/tracks' }) => {
+    useMissionStore.setState({ currentMission: { id: 'mission-a', name: 'Search', status: 'active' } as never })
+    useGpxStore.setState({ controller: { refreshMission: vi.fn() } as unknown as GpxRuntimeController, watchedDirectories: [watched], areaRoot: watched, gpxSources: {
+      a: { canonicalPath: file, paths: [file], missingPaths: [], retired: false, revision: 3, displayName: 'Team', outingId: null } } })
+    source.areaFolders.list.mockResolvedValue({ names, incomplete })
+    source.areaFolders.move.mockResolvedValue({ token: 'challenge', target: watched + '/' + names[0] + '/SA1-eoc.gpx' })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-area-open')
+    await selectAreaRoot(watched)
+    await click('gpx-area-list')
+    const choose = (id: string, value: string) => act(async () => {
+      const select = host.querySelector('[data-testid="' + id + '"]') as HTMLSelectElement
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await choose('gpx-move-source', file)
+    const target = host.querySelector('[data-testid="gpx-move-target"]') as HTMLSelectElement
+    expect(target.value).toBe('*')
+    const suggest = host.querySelector('[data-testid="gpx-move-suggest"]')
+    expect(suggest?.textContent).toBe(offer && 'Suggest ' + offer + ' from file name')
+    if (offer) await click('gpx-move-suggest')
+    else await choose('gpx-move-target', names[0])
+    expect(target.value).toBe(names[0])
+    expect(source.areaFolders.move).not.toHaveBeenCalled()
+    await click('gpx-move-preview')
+    expect(source.areaFolders.move).toHaveBeenCalledExactlyOnceWith({ action: 'preview', missionId: 'mission-a',
+      root: watched, source: file, folder: names[0], id: 'a', revision: 3 })
+    await click('gpx-move-confirm')
+    expect(source.areaFolders.move).toHaveBeenLastCalledWith({ action: 'confirm', missionId: 'mission-a', token: 'challenge' })
+    act(() => useGpxStore.setState({ gpxSources: {}, areaRoot: null }))
+  })
+
   it('keeps disk-sync warnings separate from the watch and result messages [DON-536]', () => {
     useGpxStore.setState({ gpxSourceWarning: 'A retired track returned. Choose Restore.', areaScanWarning: 'Check the drive' })
     act(() => root.render(createElement(GpxImportPanel)))

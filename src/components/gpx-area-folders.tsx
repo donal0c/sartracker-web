@@ -179,7 +179,7 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled: unava
       {listing?.incomplete && <p role="alert" className="text-amber-200">Some folders or links are left out. Check names and use Watch Folder to select a folder directly.</p>}
       {listing && !listing.incomplete && !listing.names.length && <p>No subfolders found.</p>}
       {recursive && !fallback && source.move && <GpxFileMoves key={recovery?.token ?? root} missionId={missionId} root={root} disabled={disabled || busy}
-        move={source.move} folders={listing?.names} />}
+        move={source.move} folders={listing?.names} incomplete={listing?.incomplete} />}
       <div className="space-y-1">
         {(listing?.names ?? (created ? [created] : [])).map(child => (
           <div className="flex items-center justify-between gap-2" key={child}>
