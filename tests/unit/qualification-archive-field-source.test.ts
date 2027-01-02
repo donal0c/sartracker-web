@@ -26,7 +26,7 @@ function fixture(schemaVersion = 13) {
 }
 
 describe('legacy field archive source contract', () => {
-  it.each([13, 14, 15, 16, 17, 18])('admits null-provenance archive positions on store schema %s while C07 rejects them', schemaVersion => {
+  it.each([13, 14, 15, 16, 17])('admits null-provenance archive positions on store schema %s while C07 rejects them', schemaVersion => {
     const { database, manifest } = fixture(schemaVersion)
     try {
       expect(() => selectPagingSource(database, 'C07')).toThrow('primary mission is missing')

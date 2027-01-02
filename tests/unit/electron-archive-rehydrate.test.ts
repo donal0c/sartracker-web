@@ -384,7 +384,7 @@ describe('archived mission correction rehydration', () => {
     }
   }, 60_000)
 
-  it.each([14, 15, 16, 17, 18])('restores the emptied mission namespace from schema %s without replacing retained history', async (archiveStoreSchema) => {
+  it.each([14, 15, 16, 17])('restores the emptied mission namespace from schema %s without replacing retained history', async (archiveStoreSchema) => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-rehydrate-'))
     temporaryDirectories.add(userDataPath)
     const archiveCorrectionFaultInjection = { afterRehydrateBeforeUnlock: true }
@@ -431,11 +431,10 @@ describe('archived mission correction rehydration', () => {
       const snapshotPath = path.join(userDataPath, 'correction-snapshot.sqlite')
       await store.syncBackup('correction-fixture')
       copyFileSync(path.join(userDataPath, 'mission-store.backup.sqlite'), snapshotPath)
-      if (archiveStoreSchema < 18) {
+      if (archiveStoreSchema < 17) {
         const oldSnapshot = new Database(snapshotPath)
         try {
-          oldSnapshot.exec('DROP INDEX idx_mission_events_breadcrumb_removals')
-          if (archiveStoreSchema < 17) oldSnapshot.exec('ALTER TABLE markers DROP COLUMN received_day_id; ALTER TABLE drawings DROP COLUMN search_day_ids_json')
+          oldSnapshot.exec('ALTER TABLE markers DROP COLUMN received_day_id; ALTER TABLE drawings DROP COLUMN search_day_ids_json')
           if (archiveStoreSchema < 16) oldSnapshot.exec(`DROP INDEX idx_gpx_revisions_audit_event;
             DROP INDEX idx_mission_object_versions_audit_event;`)
           if (archiveStoreSchema === 14) {

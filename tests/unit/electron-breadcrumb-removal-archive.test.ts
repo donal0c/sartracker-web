@@ -10,11 +10,18 @@ import { afterEach, expect, it } from 'vitest'
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs')
+const { restoreMissionArchiveForReview } = require('../../electron/archive-restore.cjs')
+const { enableBreadcrumbRemovalDisplay } = require('../../electron/breadcrumb-removals.cjs')
+const { readMissionReplayState } = require('../../electron/mission-replay-query.cjs')
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- exercises the untyped CommonJS store boundary
 type Any = any
 
 const START = Date.parse('2026-12-01T08:00:00.000Z')
 const CUSTODY = { passphrase: 'Breadcrumb Round Trip 2026!', recoveryCode: 'AB234-CD567-EF789-GH234-JK567-MN789-PR234-ST567' }
+/** What opening an archive for review needs from its ticket. */
+const REVIEW_FIELDS = ['archiveId', 'archiveKind', 'archiveRelativePath', 'missionId', 'requestEventRowid', 'requestEventId', 'creationOperationId',
+  'protectedFinalizationEpoch', 'createdAt', 'containerVersion', 'schemaVersion', 'inventoryVersion', 'ciphertextSha256', 'headerSha256', 'sizeBytes',
+  'frameCount', 'manifestSha256', 'entryCount', 'tableCount', 'previousArchiveSha256']
 const directories: string[] = []
 const stores: Any[] = []
 
@@ -121,3 +128,41 @@ it('carries a removal through finish, archive, cleanup and an authorised correct
   ])
   expect(read(live, 'SELECT * FROM positions ORDER BY id')).toEqual(positions)
 }, 120_000)
+
+it('seals a store upgraded from an earlier release, and its archive still shows what was removed', async () => {
+  const userDataPath = mkdtempSync(path.join(realpathSync(tmpdir()), 'sar-crumb-upgraded-'))
+  directories.push(userDataPath)
+  const live = path.join(userDataPath, 'mission-store.sqlite')
+  let store = openStore(userDataPath)
+  const { id: missionId } = await store.createMission({ name: 'Upgraded', start_time: new Date(START).toISOString() })
+  await store.upsertDevice({ mission_id: missionId, device_id: 'a', name: 'Person a', color: '#123456', status: 'online' })
+  await store.addPositionsBulk({ mission_id: missionId, positions: [-9.70, -9.60].map((lon, minute) => ({
+    source_position_id: `a-${minute}`, device_id: 'a', lat: 52, lon, timestamp_source: 'fix',
+    timestamp: new Date(START + minute * 60_000).toISOString(),
+  })) })
+  await store.prepareClose()
+  store.close()
+  const earlier = new Database(live)
+  // The last release, whose upgraded stores never received this index.
+  earlier.exec("DROP INDEX idx_mission_events_replay; UPDATE metadata SET value = '15' WHERE key = 'schema_version'")
+  earlier.close()
+  store = openStore(userDataPath)
+  await store.resumeMission(missionId).catch(() => undefined)
+  const preview = await store.previewBreadcrumbRemoval({ missionId, mode: 'points', points: [{ lon: -9.6, lat: 52, radiusMetres: 20 }] })
+  await store.confirmBreadcrumbRemoval({ missionId, token: preview.token, reason: 'Drive to the site' })
+  await store.finishMission(missionId)
+  const { archive } = await store.finalizeMission(missionId, CUSTODY)
+  const ticket = store.issueMissionArchiveReviewTicket(archive.id)
+  const { sessionDirectory } = await restoreMissionArchiveForReview({
+    request: { ...Object.fromEntries(REVIEW_FIELDS.map(field => [field, ticket[field]])), operationId: randomUUID(), sessionId: randomUUID(), slotType: 'passphrase',
+      archiveDirectory: path.join(userDataPath, 'archives'), reviewRoot: path.join(userDataPath, 'archive-review') },
+    secretBytes: Buffer.from(CUSTODY.passphrase, 'utf8'), cancellationFlag: new Int32Array(new SharedArrayBuffer(4)),
+  })
+  const sealed = new Database(path.join(sessionDirectory, 'mission-store.sqlite'), { readonly: true })
+  try {
+    enableBreadcrumbRemovalDisplay(sealed)
+    const selectedTime = new Date().toISOString()
+    const shown = readMissionReplayState(sealed, { missionId, selectedTime, trackLimit: 10, objectLimit: 10 })
+    expect(shown.tracks.map((row: Any) => [row.lon, row.map_removal ?? 'shown']).sort()).toEqual([[-9.6, 'removed'], [-9.7, 'shown']])
+  } finally { sealed.close() }
+}, 60_000)

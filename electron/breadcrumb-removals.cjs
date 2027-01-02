@@ -1,6 +1,6 @@
 'use strict'
 
-const { createHash } = require('node:crypto')
+const { createHash, randomUUID } = require('node:crypto')
 
 const { IDENTITY_WORDS, createIdentityFlags, encodeIdentity } = require('./identity-flags.cjs')
 
@@ -21,14 +21,25 @@ const MAX_PART_BYTES = 48 * 1024
 /** Flags held for each removed fix. */
 const REMOVED_NOW = 1
 const REMOVED_THEN = 2
-/** The exact wording of the partial index, which SQLite needs in order to use it. */
-const REMOVAL_EVENTS = "event_type >= 'breadcrumbs_' AND event_type < 'breadcrumbs`'"
+/**
+ * Selects one mission's removal events through the identity index that every
+ * store and sealed archive already has. Most missions have none, and every map
+ * and Replay read asks, so this must never read the whole audit log. An index of
+ * its own would do that once at startup, and a sealed archive would not have it.
+ * The plus signs here and in ORDER BY keep SQLite from choosing another route.
+ */
+const REMOVAL_EVENTS = `id >= 'breadcrumbs:' || @missionId || ':' AND id < 'breadcrumbs:' || @missionId || ';'
+  AND +mission_id = @missionId`
+
+/** Names a removal event so that REMOVAL_EVENTS finds it. Every removal event must use this. */
+function createRemovalEventId(missionId) {
+  return `breadcrumbs:${missionId}:${randomUUID()}`
+}
 
 /** Counts removals and restores. Events are append-only, so any change moves it. */
 function readRemovalRevision(db, missionId) {
   return Number(db.prepare(`SELECT COUNT(*) AS count FROM mission_events
-    WHERE mission_id = ? AND ${REMOVAL_EVENTS}
-      AND event_type IN ('${REMOVED}', '${RESTORED}')`).get(missionId).count)
+    WHERE ${REMOVAL_EVENTS} AND event_type IN ('${REMOVED}', '${RESTORED}')`).get({ missionId }).count)
 }
 
 /** Hashes the exact fixes in order, so a lost or altered part cannot pass as complete. */
@@ -75,7 +86,7 @@ function splitRemovalParts(deviceId, ids) {
 function loadRemovalRecords(db, missionId) {
   const records = { headers: new Map(), pieces: new Map(), restores: new Map(), brokenHeaders: [], brokenRestores: [], reversals: [] }
   for (const event of db.prepare(`SELECT rowid AS position, event_type, timestamp, details_json FROM mission_events
-    WHERE mission_id = ? AND ${REMOVAL_EVENTS} AND event_type IN ('${REMOVED}', '${RESTORED}') ORDER BY event_type, rowid`).iterate(missionId)) {
+    WHERE ${REMOVAL_EVENTS} AND event_type IN ('${REMOVED}', '${RESTORED}') ORDER BY event_type, +rowid`).iterate({ missionId })) {
     const details = parseDetails(event.details_json)
     const id = typeof details?.removal_id === 'string' ? details.removal_id : null
     const { position, timestamp } = event
@@ -89,7 +100,7 @@ function loadRemovalRecords(db, missionId) {
       CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.removal_id') END AS id,
       CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.part') END AS part,
       CASE WHEN json_valid(details_json) THEN json_array_length(details_json, '$.position_ids') END AS count
-    FROM mission_events WHERE mission_id = ? AND ${REMOVAL_EVENTS} AND event_type = '${REMOVED_PART}' ORDER BY rowid`).iterate(missionId)) {
+    FROM mission_events WHERE ${REMOVAL_EVENTS} AND event_type = '${REMOVED_PART}' ORDER BY +rowid`).iterate({ missionId })) {
     // A piece with no readable identity leaves its removal a piece short.
     if (typeof piece.id !== 'string') continue
     const pieces = records.pieces.get(piece.id) ?? []
@@ -309,8 +320,8 @@ function readDisplay(db, input) {
   const display = displays.get(db)
   if (display === undefined) return null
   // Counts pieces too: they can outlive a lost summary, and Replay must then say so.
-  const count = db.prepare(`SELECT COUNT(*) FROM mission_events WHERE mission_id = ? AND ${REMOVAL_EVENTS}`)
-    .pluck().get(input.missionId)
+  const count = db.prepare(`SELECT COUNT(*) FROM mission_events WHERE ${REMOVAL_EVENTS}`)
+    .pluck().get({ missionId: input.missionId })
   if (count === 0) return null
   const key = JSON.stringify([input.missionId, input.selectedTime, count])
   if (display.key !== key) {
@@ -353,6 +364,6 @@ function replayRemovalLimitations(db, input) {
 
 module.exports = {
   REMOVAL_EVENTS, REMOVED, REMOVED_PART, RESTORED,
-  createRemovalDigest, enableBreadcrumbRemovalDisplay, parseDetails, prepareBreadcrumbFilter, readBreadcrumbRemovals,
+  createRemovalDigest, createRemovalEventId, enableBreadcrumbRemovalDisplay, parseDetails, prepareBreadcrumbFilter, readBreadcrumbRemovals,
   readRemovalRevision, readRemovedBreadcrumbTimes, replayRemovalLimitations, splitRemovalParts, tagReplayTracks, visitRemovedFixes,
 }

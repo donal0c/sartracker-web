@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs')
 const { Worker } = require('../../electron/mission-worker.cjs')
-const { createRemovalDigest, splitRemovalParts } = require('../../electron/breadcrumb-removals.cjs')
+const { createRemovalDigest, createRemovalEventId, splitRemovalParts } = require('../../electron/breadcrumb-removals.cjs')
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- exercises the untyped CommonJS store boundary
 type Any = any
@@ -46,12 +46,12 @@ describe('the most removals one person can have', () => {
         const digest = createRemovalDigest()
         for (const part of parts) digest.add('a', part.position_ids)
         const now = new Date().toISOString()
-        addEvent.run(`h${removal}`, missionId, 'breadcrumbs_removed', now, JSON.stringify({
+        addEvent.run(createRemovalEventId(missionId), missionId, 'breadcrumbs_removed', now, JSON.stringify({
           removal_id: `r${removal}`, version: 1, reason: 'Synthetic', position_count: EACH, device_count: 1, device_ids: ['a'],
           part_count: parts.length, from: at(removal * EACH), to: at((removal + 1) * EACH - 1), digest: digest.finish(), selection: { mode: 'inside_shape' },
         }))
         for (const [part, entry] of parts.entries()) {
-          addEvent.run(`p${removal}-${part}`, missionId, 'breadcrumbs_removed_part', now, JSON.stringify({ removal_id: `r${removal}`, part, ...entry }))
+          addEvent.run(createRemovalEventId(missionId), missionId, 'breadcrumbs_removed_part', now, JSON.stringify({ removal_id: `r${removal}`, part, ...entry }))
         }
       }
     })()

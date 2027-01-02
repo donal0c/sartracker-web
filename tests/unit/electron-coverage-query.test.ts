@@ -469,7 +469,7 @@ function createSchema(database: Database): void {
       id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, label TEXT NOT NULL DEFAULT 'Outing',
       started_at TEXT NOT NULL, ended_at TEXT
     );
-    CREATE TABLE mission_events (mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
+    CREATE TABLE mission_events (id TEXT PRIMARY KEY, mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
     CREATE TABLE positions (
       id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, device_id TEXT NOT NULL,
       source_position_id TEXT, timestamp TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,

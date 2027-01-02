@@ -10,7 +10,7 @@ import { createTrailPath } from '../../shared/trail-path.mjs'
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs')
-const { enableBreadcrumbRemovalDisplay, prepareBreadcrumbFilter } = require('../../electron/breadcrumb-removals.cjs')
+const { enableBreadcrumbRemovalDisplay, prepareBreadcrumbFilter, readBreadcrumbRemovals, replayRemovalLimitations } = require('../../electron/breadcrumb-removals.cjs')
 const { readMissionReplayState } = require('../../electron/mission-replay-query.cjs')
 const { readTrailBoundaries } = require('../../electron/trail-boundaries.cjs')
 
@@ -299,30 +299,75 @@ describe('Replay with incomplete removal records', () => {
 })
 
 describe('long missions', () => {
-  it('finds removal records through their own index, and adds it to an existing store', async () => {
+  /** Every read of the audit log that `run` makes, with how SQLite would carry it out. */
+  const plansOf = (db: Any, run: () => void) => {
+    const asked = new Set<string>()
+    const prepare = db.prepare.bind(db)
+    db.prepare = (sql: string) => { if (/FROM mission_events/u.test(sql)) asked.add(sql); return prepare(sql) }
+    try { run() } finally { db.prepare = prepare }
+    return [...asked].map(sql => prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all(...(sql.includes('@missionId') ? [{ missionId: 'm' }] : Array.from(sql.matchAll(/\?/gu), () => 'm')))
+      .filter((row: Any) => row.detail.includes('mission_events')).map((row: Any) => row.detail).join(' '))
+  }
+  // The identity index every store and sealed archive already has, or one exact row it led to. Never the whole log.
+  const DIRECT = /^SEARCH mission_events USING (?:(?:COVERING )?INDEX sqlite_autoindex_mission_events_1 \(id>\? AND id<\?\)|INTEGER PRIMARY KEY \(rowid=\?\))$/u
+
+  it('finds removal records by identity, with or without any other index on the audit log', async () => {
     const { store, missionId, databasePath, remove } = await open(walk)
-    await remove()
-    const asked: string[] = []
+    const { removalId } = await remove()
     raw(databasePath, db => {
-      const prepare = db.prepare.bind(db)
-      db.prepare = (sql: string) => { asked.push(sql); return prepare(sql) }
-      const filter = prepareBreadcrumbFilter(db, missionId)
-      expect(filter.hasRemoved('a')).toBe(true)
-      const events = asked.filter(sql => /FROM mission_events/u.test(sql))
-      expect(events.length).toBeGreaterThan(0)
-      for (const sql of events) {
-        const plan = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array.from(sql.matchAll(/\?/gu), () => missionId))
-        // Either the removals' own index, or one exact row it led to. Never the whole mission log.
-        expect(plan.map((row: Any) => row.detail).join(' ')).toMatch(/idx_mission_events_breadcrumb_removals|PRIMARY KEY \(rowid=\?\)/u)
+      for (const other of [null, 'idx_mission_events_replay']) {
+        if (other !== null) db.prepare(`DROP INDEX ${other}`).run()
+        const plans = plansOf(db, () => expect(readBreadcrumbRemovals(db, missionId).hiddenCount).toBe(1))
+        expect(plans.length).toBeGreaterThan(1)
+        for (const plan of plans) expect(plan).toMatch(DIRECT)
       }
-      db.prepare('DROP INDEX idx_mission_events_breadcrumb_removals').run()
     })
+    await store.restoreBreadcrumbRemoval({ missionId, removalId })
+    expect((await store.readBreadcrumbRemovals(missionId)).hiddenCount).toBe(0)
+  })
+
+  it('asks a mission with no removals one direct question, from Replay as well as the live map', async () => {
+    const { missionId, databasePath } = await open(walk)
+    raw(databasePath, db => {
+      const plans = [...plansOf(db, () => { prepareBreadcrumbFilter(db, missionId) }),
+        ...plansOf(db, () => { enableBreadcrumbRemovalDisplay(db); replayRemovalLimitations(db, { missionId, selectedTime: at(200) }) })]
+      expect(plans).toHaveLength(2)
+      for (const plan of plans) expect(plan).toMatch(DIRECT)
+    })
+  })
+
+  it('never takes the removals of a mission whose identity starts the same way', async () => {
+    const { missionId, databasePath, remove } = await open(walk)
+    await remove()
+    raw(databasePath, db => {
+      const longer = `${missionId}:x`
+      db.prepare(`INSERT INTO missions (id, name, status, start_time, paused_seconds, schema_version)
+        SELECT ?, 'Other', 'finished', start_time, 0, schema_version FROM missions WHERE id = ?`).run(longer, missionId)
+      db.prepare(`INSERT INTO mission_events (id, mission_id, event_type, timestamp, details_json)
+        SELECT replace(id, ?, ?), ?, event_type, timestamp, details_json FROM mission_events WHERE event_type LIKE 'breadcrumbs_%'`)
+        .run(missionId, longer, longer)
+      expect(readBreadcrumbRemovals(db, missionId).removals).toHaveLength(1)
+      expect(readBreadcrumbRemovals(db, longer).removals).toHaveLength(1)
+    })
+  })
+
+  it('opens a store from an earlier release without reading its audit log or changing its layout', async () => {
+    const { store, databasePath } = await open(walk)
     await store.prepareClose()
     store.close()
     stores.length = 0
+    const layout = () => raw(databasePath, db => db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'mission_events' ORDER BY name").pluck().all())
+    raw(databasePath, db => {
+      // Older stores never received the Replay index either.
+      db.prepare('DROP INDEX idx_mission_events_replay').run()
+      db.prepare("UPDATE metadata SET value = '15' WHERE key = 'schema_version'").run()
+    })
+    const earlier = layout()
     const reopened = createElectronMissionStore({ userDataPath: path.dirname(databasePath) })
     stores.push(reopened)
-    expect(raw(databasePath, db => db.prepare("SELECT 1 AS found FROM sqlite_master WHERE name = 'idx_mission_events_breadcrumb_removals'").get()))
-      .toEqual({ found: 1 })
+    // Any new index would read the whole log on the app's own thread before the window opens.
+    expect(layout()).toEqual(earlier)
+    expect(earlier).toEqual(['sqlite_autoindex_mission_events_1'])
   })
 })

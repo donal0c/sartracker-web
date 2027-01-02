@@ -167,7 +167,7 @@ const { createResponsiveMissionWriter } = require('./responsive-mission-writer.c
 const { readCustodyV2, readRecordedAttachmentCustody } = require('./archive-attachments.cjs')
 const { PHOTO_RECORDS_CONFLICT } = require('./archive-correction-unlock-event.cjs')
 const { runOutingFixSummaryInWorker } = require('./outing-fix-summary-runner.cjs')
-const { REMOVED_PART } = require('./breadcrumb-removals.cjs')
+const { REMOVED_PART, createRemovalEventId } = require('./breadcrumb-removals.cjs')
 const { createBreadcrumbRemovalStore } = require('./breadcrumb-removal-store.cjs')
 const { runCoverageQueryInWorker } = require('./coverage-query-runner.cjs')
 const {
@@ -213,9 +213,7 @@ const { installLiveOnlyIndexes } = require('./live-only-indexes.cjs')
 // 16 allows indexes on the audit event behind each GPX revision and object
 // version. New stores have them; cleanup adds them to older stores [audit P5].
 // 17 adds nullable, coordinator-selected outing references without any backfill.
-// 18 indexes breadcrumb removals. A schema 17 build opens such a store but cannot
-// archive it, because it does not know the index, so it must refuse it instead.
-const CURRENT_SCHEMA_VERSION = 18
+const CURRENT_SCHEMA_VERSION = 17
 // The archive table inventory stays on format 13. The copied schema_version
 // row identifies the database schema inside the archive.
 const ARCHIVE_FORMAT_SCHEMA_VERSION = 13
@@ -1371,7 +1369,7 @@ function createElectronMissionStore(options) {
       }
     },
     insertEvent: (missionId, eventType, timestamp, details) =>
-      insertEvent(db, missionId, eventType, timestamp, details),
+      insertEventWithId(db, createRemovalEventId(missionId), missionId, eventType, timestamp, details),
     readTimestamp: (missionId) => localMissionObservationTimestamp(db, missionId),
     recordCoverageChange: (missionId, timestamp) => bumpCoverageChangeSequence(db, missionId, timestamp),
     trackRead: trackLiveMissionReviewRead,

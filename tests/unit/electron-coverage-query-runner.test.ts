@@ -170,7 +170,7 @@ async function createCoverageDatabase(): Promise<string> {
   const database = new Database(databasePath)
   database.exec(`
     CREATE TABLE outings (id TEXT PRIMARY KEY, mission_id TEXT, started_at TEXT, ended_at TEXT);
-    CREATE TABLE mission_events (mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
+    CREATE TABLE mission_events (id TEXT PRIMARY KEY, mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
     CREATE TABLE positions (
       id TEXT PRIMARY KEY, mission_id TEXT, device_id TEXT, source_position_id TEXT,
       timestamp TEXT, lat REAL, lon REAL, timestamp_source TEXT DEFAULT 'fix', data_origin TEXT NOT NULL DEFAULT 'live'

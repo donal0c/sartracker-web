@@ -35,7 +35,7 @@ describe('exact breadcrumb-dot worker runner', () => {
         device_id TEXT NOT NULL,
         UNIQUE (mission_id, device_id)
       );
-      CREATE TABLE mission_events (mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
+      CREATE TABLE mission_events (id TEXT PRIMARY KEY, mission_id TEXT, event_type TEXT, timestamp TEXT, details_json TEXT);
       CREATE TABLE positions (
         id TEXT PRIMARY KEY,
         mission_id TEXT NOT NULL,

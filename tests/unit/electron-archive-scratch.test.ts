@@ -231,10 +231,10 @@ describe('mission-scoped archive scratch extraction', () => {
       expect(scratch.prepare(`SELECT name FROM sqlite_master
         WHERE type = 'trigger' ORDER BY name`).all().map((row: { readonly name: string }) => row.name))
         .toEqual(expectedScratchTriggerNames(true))
-      // Format 13 preserves the original mission version inside a schema 18 store.
+      // Format 13 preserves the original mission version inside a schema 17 store.
       expect(scratch.prepare('SELECT key, value FROM metadata ORDER BY key').all()).toEqual([{
         key: 'schema_version',
-        value: '18',
+        value: '17',
       }])
       for (const [table, column] of [['markers', 'received_day_id'], ['drawings', 'search_day_ids_json']] as const) {
         expect(scratch.prepare('SELECT type, "notnull", dflt_value FROM pragma_table_info(?) WHERE name = ?')

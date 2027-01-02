@@ -37,15 +37,15 @@ export async function compareArchiveDatabaseSnapshots({ beforePath, afterPath, m
     const schemaVersions = [before, after].map((db) => db.prepare(
       "SELECT value FROM metadata WHERE key='schema_version'",
     ).get()?.value)
-    if (schemaVersions.some((version) => !['13', '14', '15', '16', '17', '18'].includes(version))) {
+    if (schemaVersions.some((version) => !['13', '14', '15', '16', '17'].includes(version))) {
       throw new Error('Archive field oracle requires supported store schemas.')
     }
     const markerReferenceAdded = phase === 'source-to-finished'
       && Number(schemaVersions[0]) < 15 && Number(schemaVersions[1]) >= 15
-    // Schemas 16 and 18 add only live lookup indexes, so no evidence column changes.
+    // Schema 16 adds only live lookup indexes, so no evidence column changes.
     const liveIndexesAdded = phase === 'source-to-finished'
-      && ['15>16', '17>18'].includes(schemaVersions.join('>'))
-    const daysAdded = phase === 'source-to-finished' && Number(schemaVersions[0]) < 17 && Number(schemaVersions[1]) >= 17
+      && schemaVersions[0] === '15' && schemaVersions[1] === '16'
+    const daysAdded = phase === 'source-to-finished' && Number(schemaVersions[0]) < 17 && schemaVersions[1] === '17'
     for (const db of [before, after]) {
       const missions = db.prepare('SELECT id,status FROM missions').all()
       const status = phase === 'source-to-finished' && db === before ? 'active' : 'finished'

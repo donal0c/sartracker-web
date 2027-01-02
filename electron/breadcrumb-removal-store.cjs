@@ -121,16 +121,16 @@ function createBreadcrumbRemovalStore({ db, databasePath, workerPath, write, ass
         assertWritable(missionId)
         let header = null
         for (const event of db.prepare(`SELECT event_type, details_json FROM mission_events
-          WHERE mission_id = ? AND ${REMOVAL_EVENTS} AND event_type IN ('${REMOVED}', '${RESTORED}') ORDER BY rowid`).all(missionId)) {
+          WHERE ${REMOVAL_EVENTS} AND event_type IN ('${REMOVED}', '${RESTORED}') ORDER BY +rowid`).all({ missionId })) {
           const details = parseDetails(event.details_json)
           if (details?.removal_id !== removalId) continue
           if (event.event_type === RESTORED) throw new Error('These breadcrumbs are already back on the map.')
           header = details
         }
         // The summary can be lost while its pieces remain. Putting it back clears that damage.
-        if (header === null && db.prepare(`SELECT 1 FROM mission_events WHERE mission_id = ? AND ${REMOVAL_EVENTS}
-          AND event_type = '${REMOVED_PART}' AND json_valid(details_json) AND json_extract(details_json, '$.removal_id') = ? LIMIT 1`)
-          .get(missionId, removalId) !== undefined) header = { position_count: null, device_ids: null }
+        if (header === null && db.prepare(`SELECT 1 FROM mission_events WHERE ${REMOVAL_EVENTS}
+          AND event_type = '${REMOVED_PART}' AND json_valid(details_json) AND json_extract(details_json, '$.removal_id') = @removalId LIMIT 1`)
+          .get({ missionId, removalId }) !== undefined) header = { position_count: null, device_ids: null }
         if (header === null) throw new Error('This removal is not in the mission record.')
         const timestamp = readTimestamp(missionId)
         insertEvent(missionId, RESTORED, timestamp, { removal_id: removalId, position_count: header.position_count })

@@ -1,5 +1,5 @@
 export const ARCHIVE_FIELD_MIN_BYTES = 3_700_000_000
-const FIELD_FIXTURE_STORE_SCHEMAS = [13, 14, 15, 16, 17, 18]
+const FIELD_FIXTURE_STORE_SCHEMAS = [13, 14, 15, 16, 17]
 const missionId = 'fixture-mission-000000000001'
 const startTime = '2026-01-01T00:00:00.000Z'
 const tables = ['missions', 'devices', 'positions', 'mission_events']

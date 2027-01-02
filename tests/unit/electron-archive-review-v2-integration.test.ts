@@ -446,8 +446,7 @@ function verifyRequestFromTicket(input: {
 
 describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]', () => {
   it.each([
-    ['a current archive with a typed marker reference', '18'],
-    ['a schema-17 archive before breadcrumb removals', '17'],
+    ['a current archive with a typed marker reference', '17'],
     ['a schema-16 archive before day associations', '16'],
     ['a 13.9 archive of a schema-15 profile', '15'],
     ['a 13.6 archive of a schema-14 profile', '14'],
@@ -459,7 +458,7 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
     try {
       const mission = await seedReviewMission(store)
       const hasTypedReference = Number(innerSchema) >= 15
-      const dayId = Number(innerSchema) >= 17 ? (await store.listOutings(mission.id))[0]!.id : null
+      const dayId = innerSchema === '17' ? (await store.listOutings(mission.id))[0]!.id : null
       if (dayId) {
         await store.upsertDrawing({
           mission_id: mission.id, type: 'search_area', name: 'Named day area', display_order: 2,
@@ -479,13 +478,12 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
       }
       await store.finishMission(mission.id)
       const databasePath = (await store.info()).database_path
-      if (innerSchema !== '18') {
+      if (innerSchema !== '17') {
         const writer = new Database(databasePath)
         try {
-          writer.exec('DROP INDEX idx_mission_events_breadcrumb_removals')
-          if (Number(innerSchema) < 17) writer.exec('ALTER TABLE markers DROP COLUMN received_day_id; ALTER TABLE drawings DROP COLUMN search_day_ids_json')
+          writer.exec('ALTER TABLE markers DROP COLUMN received_day_id; ALTER TABLE drawings DROP COLUMN search_day_ids_json')
           // Released stores before schema 16 have neither audit-event index.
-          if (Number(innerSchema) < 16) writer.exec(`DROP INDEX idx_gpx_revisions_audit_event;
+          if (innerSchema !== '16') writer.exec(`DROP INDEX idx_gpx_revisions_audit_event;
             DROP INDEX idx_mission_object_versions_audit_event;`)
           // Stores before schema 15 have no marker source-reference column.
           if (!hasTypedReference) {
@@ -804,7 +802,7 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
       await rm(displacedSessionDirectory, { recursive: true, force: true })
 
       const info = await store.info()
-      expect(info.schema_version).toBe(18)
+      expect(info.schema_version).toBe(17)
       const requestEvent = readArchiveRequestEvent(
         info.database_path,
         finalized.archive.request_event_rowid,
