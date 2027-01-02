@@ -21,6 +21,7 @@ import {
   initialSettingsSection,
   type SettingsSectionId,
 } from '../features/settings/settings-sections'
+import { hasAdminAccess } from '../features/admin-sign-off/admin-approval'
 import { useSettingsAccess } from '../features/settings/use-settings-access'
 import { describeTrackingStopOnSave } from '../features/settings/settings-save-intent'
 import { hasTrackingServerMismatch, SERVER_MISMATCH_MESSAGE, SETTINGS_RETRY_MESSAGE, useSettingsApplyStore } from '../features/settings/settings-apply-store'
@@ -60,6 +61,9 @@ const AdvancedSection = lazy(async () => ({
   default: (await import('./settings/advanced-section')).AdvancedSection,
 }))
 
+const AdminSignOffPanel = lazy(async () => ({
+  default: (await import('./settings/admin-sign-off-panel')).AdminSignOffPanel,
+}))
 const SettingsAccessPanel = lazy(async () => ({
   default: (await import('./settings/settings-access-panel')).SettingsAccessPanel,
 }))
@@ -117,7 +121,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   const [pendingTrackingStop, setPendingTrackingStop] = useState<PendingTrackingStop | null>(null)
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(() => initialSettingsSection(focusTarget))
   const settingsValidationContext = useMemo(createSettingsValidationContext, [])
-  const adminRosterFieldRef = useRef<HTMLTextAreaElement>(null)
+  const adminSignOffRef = useRef<HTMLDivElement>(null)
   const feedbackRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (error && activeSection === 'mapping') feedbackRef.current?.scrollIntoView?.({ block: 'nearest' })
@@ -131,14 +135,8 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   }, [open, focusTarget])
 
   useEffect(() => {
-    if (!settingsLoaded || access.locked || focusTarget !== 'admin-roster') {
-      return
-    }
-
-    const field = adminRosterFieldRef.current
-    field?.scrollIntoView({ block: 'center' })
-    field?.focus()
-  }, [settingsLoaded, access.locked, focusTarget])
+    if (settingsLoaded && focusTarget === 'admin-sign-off') adminSignOffRef.current?.focus()
+  }, [settingsLoaded, focusTarget])
 
   // Re-read the Traccar groups each time Settings opens, so access granted on
   // the server since the last read shows here without a restart [DON-402].
@@ -274,6 +272,13 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
                     <SettingsAccessPanel request={access.request} status={access.status} />
                   </LazyScreenBoundary>
                 )}
+                {activeSection === 'mission-defaults' && hasAdminAccess() ? (
+                  <div ref={adminSignOffRef} tabIndex={-1}>
+                    <LazyScreenBoundary screen="Admin sign-off">
+                      <AdminSignOffPanel settingsState={access.status?.state ?? null} />
+                    </LazyScreenBoundary>
+                  </div>
+                ) : null}
                 <SectionHeading section={activeSection} />
                 {renderActiveSection(draft)}
                 {(error ?? feedback) ? (
@@ -447,7 +452,6 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
         return (
           <fieldset className="space-y-6" disabled={access.locked}>
             <MissionDefaultsSection
-              adminRosterFieldRef={adminRosterFieldRef}
               adminRosterText={adminRosterText}
               coordinatorRosterText={coordinatorRosterText}
               draft={currentDraft}

@@ -1,25 +1,20 @@
 import { InlineDecisionDialog } from './inline-decision-dialog'
-import { AdminIdentityField } from './admin-identity-field'
-import { AdminRosterError } from './admin-roster-error'
-import type { AdminRosterStatus } from '../features/mission/use-governance-admin-roster'
+import { AdminNotSetUpNotice } from './admin-not-set-up-notice'
+import type { AdminReadiness } from '../features/admin-sign-off/use-admin-readiness'
 
 const TITLE_ID = 'mission-evidence-loss-dialog-title'
 const DESCRIPTION_ID = 'mission-evidence-loss-dialog-description'
 
 type MissionEvidenceLossDialogProps = {
   readonly actionError: string | null
-  readonly adminRoster: readonly string[]
-  readonly rosterStatus: AdminRosterStatus
-  readonly onOpenAdminRosterSettings: () => void
-  readonly rosterError?: string | null
-  readonly onRetryRoster?: () => void
+  readonly adminReadiness: AdminReadiness
+  readonly onOpenAdminSettings: () => void
+  readonly onRecheckAdmins: () => void
   readonly evidenceLossReason: string
   readonly governanceBusy: boolean
   readonly onCancel: () => void
   readonly onConfirm: () => void
-  readonly selectedAdmin: string
   readonly setEvidenceLossReason: (reason: string) => void
-  readonly setSelectedAdmin: (admin: string) => void
 }
 
 /** Records one exact known gap without presenting it as recovered evidence. */
@@ -38,17 +33,15 @@ export function MissionEvidenceLossDialog(props: MissionEvidenceLossDialogProps)
       <p className="mt-2 text-[13px] leading-relaxed text-rose-100" id={DESCRIPTION_ID}>
         This does not restore missing evidence and never permits Complete or 100%.
         It permanently records who accepted the known gap so this finished mission
-        can be archived and locked with the warning retained.
+        can be archived and locked with the warning retained. One admin signs it
+        with their own passphrase next.
       </p>
       <div className="mt-4 space-y-4">
-        <AdminIdentityField
-          adminRoster={props.adminRoster}
-          governanceBusy={props.governanceBusy}
-          onOpenAdminRosterSettings={props.onOpenAdminRosterSettings}
-          rosterStatus={props.rosterStatus}
-          selectedAdmin={props.selectedAdmin}
-          setSelectedAdmin={props.setSelectedAdmin}
-          testId="mission-evidence-loss-admin"
+        <AdminNotSetUpNotice
+          busy={props.governanceBusy}
+          onOpenSettings={props.onOpenAdminSettings}
+          onRetry={props.onRecheckAdmins}
+          readiness={props.adminReadiness}
         />
         <label className="block space-y-2">
           <span className="text-[11px] font-medium text-stone-300">Evidence Loss Record</span>
@@ -61,7 +54,6 @@ export function MissionEvidenceLossDialog(props: MissionEvidenceLossDialogProps)
           />
         </label>
       </div>
-      {props.onRetryRoster && <AdminRosterError message={props.rosterError ?? null} onRetry={props.onRetryRoster} />}
       {props.actionError === null ? null : (
         <p
           className="mt-3 border border-rose-400/30 bg-rose-400/10 p-2 text-xs font-semibold text-rose-300"
@@ -76,7 +68,7 @@ export function MissionEvidenceLossDialog(props: MissionEvidenceLossDialogProps)
           className="flex-1 bg-rose-700 px-3 py-2 text-[12px] font-semibold text-white disabled:opacity-40 hover:bg-rose-600"
           data-testid="mission-evidence-loss-confirm"
           disabled={
-            props.selectedAdmin.trim() === '' ||
+            props.adminReadiness !== 'ready' ||
             props.evidenceLossReason.trim() === '' ||
             props.governanceBusy
           }

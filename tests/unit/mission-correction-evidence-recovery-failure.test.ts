@@ -33,7 +33,6 @@ describe('mission correction evidence recovery failure [DON-253]', () => {
         archiveId: 'archive-1',
         operationId: 'operation-1',
         sessionId: 'session-1',
-        admin_name: 'Duty Admin',
         reason: 'Authenticate the local recovery failure.',
       })
     } catch (error) {

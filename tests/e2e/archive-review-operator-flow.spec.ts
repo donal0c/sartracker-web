@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { approveAsBoth, setUpTwoAdmins } from './helpers/admin-approval'
 import { openMissionPanel, openMissionReview } from './helpers/workspace-panels'
 
 const SYNTHETIC_ARCHIVE_PASSPHRASE = 'Synthetic!Archive123'
@@ -262,12 +263,7 @@ test.describe('C9 archive-backed Mission Review operator flow [DON-253 / BCP-16]
   }) => {
     await openBrowserHarness(page)
     const archive = await createVerifiedSyntheticArchive(page)
-    await page.evaluate(() => {
-      window.localStorage.setItem(
-        'sartracker:browser-settings',
-        JSON.stringify({ missionDefaults: { adminRoster: ['Duty Admin'] } }),
-      )
-    })
+    await setUpTwoAdmins(page)
 
     await openMissionReview(page)
     await page.getByTestId(`archive-cleanup-open-${archive.missionId}`).click()
@@ -282,9 +278,17 @@ test.describe('C9 archive-backed Mission Review operator flow [DON-253 / BCP-16]
     await page.getByTestId('archive-review-secret').fill(SYNTHETIC_ARCHIVE_PASSPHRASE)
     await page.getByTestId('archive-review-open').click()
     await expect(page.getByTestId('archive-review-restore-correction')).toBeDisabled()
-    await page.getByTestId('archive-review-correction-admin').fill('Duty Admin')
     await page.getByTestId('archive-review-correction-reason').fill('Correct a recorded clue.')
     await page.getByTestId('archive-review-restore-correction').click()
+
+    // Refusing keeps the archive open and the reason typed.
+    await expect(page.getByTestId('admin-approval-change')).toContainText('Correct a recorded clue.')
+    await page.getByTestId('admin-approval-cancel').click()
+    await expect(page.getByText('Not changed. Two admins did not approve it.')).toBeVisible()
+    await expect(page.getByTestId('mission-review-archive-banner')).toBeVisible()
+    await expect(page.getByTestId('archive-review-correction-reason')).toHaveValue('Correct a recorded clue.')
+    await page.getByTestId('archive-review-restore-correction').click()
+    await approveAsBoth(page)
 
     await expect(page.getByTestId('mission-review-archive-banner')).toHaveCount(0)
     await expect(page.getByTestId(`archive-storage-state-${archive.missionId}`)).toHaveText(

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
+import { approveAsBoth, setUpTwoAdmins } from './helpers/admin-approval'
 import { seedCoverageMission } from './helpers/coverage-test-setup'
 import { openMissionPanel, openMissionReview, openWorkspacePanel } from './helpers/workspace-panels'
 
@@ -266,21 +267,52 @@ test('the fallback map shows the same preview and removal, and offers only the c
   await expect.poll(() => paintedAt(TRAIL[2]!, [168, 162, 158])).toBe(true)
 })
 
-test('a finished mission can be changed only after it is opened for correction', async ({ page }, testInfo) => {
+/** In Review: previews freely, gives up once, then removes and puts back with two admins each time. */
+async function removeAndPutBack(page: Page, screenshot: string) {
+  const approvals = () => page.evaluate(() => window.__SARTRACKER_BROWSER_HARNESS__!.readState().missionEvents
+    .filter(({ event_type }) => event_type === 'closed_edit_approved').length)
+  const before = await approvals()
+  const panel = await chooseOutsideArea(page)
+  await expect(panel.getByTestId('breadcrumb-removal-summary')).toContainText('2 breadcrumbs from 1 person would be removed. They are red below.')
+  await expect(page.getByTestId('admin-approval')).toHaveCount(0)
+  await panel.getByTestId('breadcrumb-removal-reason').fill('Driving to the site')
+  await panel.getByTestId('breadcrumb-removal-confirm').click()
+  await expect(page.getByTestId('admin-approval-change')).toContainText('Driving to the site')
+  await expect(page.getByTestId('admin-approval-cancel')).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: screenshot })
+  await page.getByTestId('admin-approval-cancel').dblclick()
+  await expect(panel.getByTestId('breadcrumb-removals-problem')).toContainText('The breadcrumbs were not removed. Not changed. Two admins did not approve it.')
+  await expect(panel.getByTestId('breadcrumb-removal-reason')).toHaveValue('Driving to the site')
+  await expect(panel.getByTestId('breadcrumb-removals-count')).toContainText('No breadcrumbs have been removed')
+  expect(await approvals()).toBe(before)
+
+  await panel.getByTestId('breadcrumb-removal-confirm').click()
+  await approveAsBoth(page)
+  await expect(panel.getByTestId('breadcrumb-removals-count')).toContainText('2 breadcrumbs removed from the map')
+  await panel.getByRole('button', { name: 'Put back on the map' }).click()
+  await approveAsBoth(page, 'Removed by mistake.')
+  await expect(panel.getByTestId('breadcrumb-removals-count')).toContainText('No breadcrumbs have been removed')
+  expect(await approvals()).toBe(before + 2)
+}
+
+test('a finished mission needs two admins for each change, and none can be made while it is locked [DON-220]', async ({ page }, testInfo) => {
   test.setTimeout(90_000)
   const passphrase = 'Synthetic!Archive123'
   const mission = await page.evaluate(() => {
     const state = window.__SARTRACKER_BROWSER_HARNESS__!.readState()
     return state.missions.find(({ id }) => id === state.currentMissionId)!
   })
-  await page.evaluate(() => window.localStorage.setItem('sartracker:browser-settings',
-    JSON.stringify({ missionDefaults: { adminRoster: ['Duty Admin'] } })))
+  await setUpTwoAdmins(page)
   await openMissionPanel(page)
   await page.getByTestId('mission-finish-btn').click()
   await page.getByTestId('mission-finish-dialog').getByRole('button', { name: 'Confirm Finish' }).click()
   await openMissionReview(page)
   await expect(page.getByTestId('mission-review-workspace')).toContainText(mission.name)
-  await expect(page.getByTestId('breadcrumb-removals')).toHaveCount(0)
+  await expect(page.getByTestId('breadcrumb-removals-closed')).toContainText('Two admins must approve')
+  const positions = () => page.evaluate(() => JSON.stringify(window.__SARTRACKER_BROWSER_HARNESS__!.readState().positions))
+  const recorded = await positions()
+  await removeAndPutBack(page, testInfo.outputPath('finished-approval-1180x760.png'))
+  expect(await positions()).toBe(recorded)
   await page.evaluate(async () => {
     const { useMissionReviewWorkspaceStore } = await import('/src/features/mission-review/mission-review-workspace-store.ts')
     useMissionReviewWorkspaceStore.getState().closeWorkspace()
@@ -305,20 +337,13 @@ test('a finished mission can be changed only after it is opened for correction',
   await page.locator('[data-testid^="archive-review-select-"]').first().click()
   await page.getByTestId('archive-review-secret').fill(passphrase)
   await page.getByTestId('archive-review-open').click()
-  await page.getByTestId('archive-review-correction-admin').fill('Duty Admin')
   await expect(page.getByTestId('breadcrumb-removals')).toHaveCount(0)
   await page.getByTestId('archive-review-correction-reason').fill('Remove the drive to the site.')
   await page.getByTestId('archive-review-restore-correction').click()
+  await approveAsBoth(page)
 
-  const panel = await chooseOutsideArea(page)
-  await expect(panel.getByTestId('breadcrumb-removal-summary')).toContainText('2 breadcrumbs from 1 person would be removed. They are red below.')
-  await panel.getByTestId('breadcrumb-removal-sketch').scrollIntoViewIfNeeded()
-  await page.screenshot({ path: testInfo.outputPath('review-1180x760.png') })
-  await panel.getByTestId('breadcrumb-removal-reason').fill('Driving to the site')
-  await panel.getByTestId('breadcrumb-removal-confirm').click()
-  await expect(panel.getByTestId('breadcrumb-removals-count')).toContainText('2 breadcrumbs removed from the map')
-  await panel.getByRole('button', { name: 'Put back on the map' }).click()
-  await expect(panel.getByTestId('breadcrumb-removals-count')).toContainText('No breadcrumbs have been removed')
+  await removeAndPutBack(page, testInfo.outputPath('restored-approval-1180x760.png'))
+  expect(await positions()).toBe(recorded)
 })
 
 test('keeps the choice and says so when the removal cannot be saved', async ({ page }) => {

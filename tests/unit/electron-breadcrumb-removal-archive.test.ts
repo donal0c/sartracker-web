@@ -7,6 +7,8 @@ import path from 'node:path'
 
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { asTwoAdmins } from './helpers/two-admin-approval'
+
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs')
@@ -107,21 +109,24 @@ it('carries a removal through finish, archive, cleanup and an authorised correct
   const stage = path.join(userDataPath, 'stage', 'attachments')
   mkdirSync(stage, { recursive: true })
   const identity = statSync(snapshotPath)
-  await store.unlockFinalizedMission({
+  await asTwoAdmins(() => store.unlockFinalizedMission({
     mission_id: missionId, archive_id: archiveId, snapshot_path: snapshotPath,
     snapshot_database_sha256: createHash('sha256').update(readFileSync(snapshotPath)).digest('hex'),
     snapshot_database_identity: { dev: identity.dev, ino: identity.ino, sizeBytes: identity.size },
-    attachment_directory: stage, attachment_mappings: [], admin_name: 'Duty Admin', reason: 'Put a breadcrumb back.',
-  })
+    attachment_directory: stage, attachment_mappings: [], reason: 'Put a breadcrumb back.',
+  }))
   expect(read(live, 'SELECT * FROM positions ORDER BY id')).toEqual(positions)
   expect(await store.readBreadcrumbRemovals(missionId)).toMatchObject({
     hiddenCount: 1, unreadableCount: 0, removals: [{ id: removalId, readable: true, reason: 'Drive to the site' }],
   })
 
-  // The authorised correction can now change it, and the record keeps both steps.
-  await store.restoreBreadcrumbRemoval({ missionId, removalId })
+  // Approving the restore approved nothing else: each change needs both admins again.
+  await expect(store.restoreBreadcrumbRemoval({ missionId, removalId })).rejects.toThrow(/until two admins approve/u)
+  expect(audit()).toEqual(removal)
+  await asTwoAdmins(() => store.restoreBreadcrumbRemoval({ missionId, removalId }))
   const again = await store.previewBreadcrumbRemoval(click)
-  await store.confirmBreadcrumbRemoval({ missionId, token: again.token, reason: 'Second look' })
+  await expect(store.confirmBreadcrumbRemoval({ missionId, token: again.token, reason: 'Second look' })).rejects.toThrow(/until two admins approve/u)
+  await asTwoAdmins(() => store.confirmBreadcrumbRemoval({ missionId, token: again.token, reason: 'Second look' }))
   expect((await store.readBreadcrumbRemovals(missionId)).hiddenCount).toBe(1)
   expect(audit().map((row: { event_type: string }) => row.event_type)).toEqual([
     'breadcrumbs_removed', 'breadcrumbs_removed_part', 'breadcrumbs_restored', 'breadcrumbs_removed', 'breadcrumbs_removed_part',

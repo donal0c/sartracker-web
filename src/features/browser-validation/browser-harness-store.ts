@@ -1,3 +1,7 @@
+import type { LostHistoryGap } from '../../../shared/lost-history.mjs'
+import type { LostHistorySignOff } from '../admin-sign-off/admin-access-types'
+import { APPROVABLE_METHODS, withAdminApproval } from '../admin-sign-off/admin-approval'
+import { createBrowserAdminAccess } from './browser-admin-access'
 import { validAircraftHeading, verifyAircraftRecord } from '../../../shared/helicopter-record.mjs'
 import { normalizeLegacyRosterAttestation, readLegacyRosterAttestation, type LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import { REPLAY_LIFECYCLE_EVENT_TYPES, createClockReversalLimitation, reconstructReplayLifecycle } from '../../../shared/replay-lifecycle.mjs'
@@ -317,7 +321,7 @@ export type BrowserHarnessStore = BreadcrumbRemovalStoreBoundary & {
   readonly resumeMission: (missionId: string, day?: StartSearchDay) => Promise<Mission>
   readonly holdMissionForRecovery: (missionId: string) => Promise<Mission>
   readonly resumeRecoveredMission: (missionId: string) => Promise<Mission>
-  readonly finishMission: (missionId: string) => Promise<Mission>
+  readonly finishMission: (missionId: string, signOff?: LostHistorySignOff) => Promise<Mission>
   readonly issueMissionArchiveRecoveryCode: (
     missionId: string,
   ) => Promise<MissionArchiveRecoveryIssuance>
@@ -514,10 +518,26 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
     }
   }
 
-  browserHarnessStore = {
+  /** Uses the approval two admins gave for exactly this request and records it, or asks for one. */
+  function recordApproval(name: string, mission: Mission, reason: string | null, input: unknown): void {
+    const approved = requireBrowserApproval(name, mission, reason, input)
+    state = { ...state, missionEvents: appendEvent(state.missionEvents, mission.id, 'closed_edit_approved', new Date().toISOString(), { change: name, ...approved }) }
+  }
+
+  function assertNotLocked(missionId: string): Mission {
+    const mission = requireMission(missionId, state.missions)
+    if (mission.status === 'finalized') throw new Error(`Cannot write data to finished mission ${missionId}; two admins must reopen it first.`)
+    return mission
+  }
+
+  const store: BrowserHarnessStore = {
     ...createBrowserBreadcrumbRemovals({
       read: () => state,
-      assertWritable: missionId => ensureMissionMutable(missionId, state.missions),
+      assertPreviewable: assertNotLocked,
+      authorize: (missionId, method, reason, input) => {
+        const mission = assertNotLocked(missionId)
+        if (mission.status === 'finished') recordApproval(method, mission, reason, input)
+      },
       append: (missionId, eventType, details) => {
         const before = state
         state = { ...state, missionEvents: appendEvent(state.missionEvents, missionId, eventType, new Date().toISOString(), details) }
@@ -1221,6 +1241,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       breadcrumbCount: state.positions.filter(
         (position) => position.mission_id === query.missionId,
       ).length,
+      ...readBrowserLostHistory(query.missionId, state),
     }),
     cancelMissionReviewRead: async () => false,
     openExternalPath: async (path) => {
@@ -1380,19 +1401,28 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       save()
       return resumedMission
     },
-    finishMission: async (missionId) => {
+    finishMission: async (missionId, signOff) => {
       const mission = requireMission(missionId, state.missions)
       const incompleteBackfillCount = state.participantBackfillCheckpoints.filter(
         (checkpoint) => checkpoint.mission_id === missionId && checkpoint.completed === 0,
       ).length
-      if (incompleteBackfillCount > 0) {
+      const signed = signOff === undefined ? null
+        : browserAdminAccess.takeApproval(JSON.stringify(['finishMission', missionId, signOff]))
+      if (signOff !== undefined && signed === null) {
+        throw new Error('Not finished. What is missing, the tracking server or the sign-off changed. Check again, then sign it off again.')
+      }
+      if (incompleteBackfillCount > 0 && signed === null) {
         throw new Error(
           `Mission cannot be finished while ${incompleteBackfillCount} participant history backfill checkpoint(s) are incomplete. Keep the mission active and retry history backfill before finishing.`,
         )
       }
-      assertHarnessParticipantBackfillComplete(missionId, state)
-      const finishedMission = {
+      if (signed === null) assertHarnessParticipantBackfillComplete(missionId, state)
+      const finishedMission: Mission = {
         ...mission,
+        ...(signed === null || signOff === undefined ? {} : { lost_history: {
+          recordedAt: new Date().toISOString(), unreadable: false, adminName: signed.approvedBy[0] ?? null, ...signOff,
+          gaps: listBrowserLostHistory(missionId, state),
+        } }),
         status: 'finished' as const,
         pause_time: null,
         finish_time: new Date().toISOString(),
@@ -1438,31 +1468,15 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       if (evidenceLoss === undefined) {
         throw new Error('No isolated mission evidence loss is available to acknowledge.')
       }
-      const settings = readBrowserSettings()
-      if (!settings.missionDefaults.adminRoster.includes(input.admin_name)) {
-        state = {
-          ...state,
-          missionEvents: appendEvent(
-            state.missionEvents,
-            input.mission_id,
-            'mission_evidence_loss_acknowledgement_denied',
-            new Date().toISOString(),
-            {
-              admin_name: input.admin_name,
-              reason: input.reason,
-              resulting_status: mission.status,
-            },
-          ),
-        }
-        save()
-        throw new Error('Selected admin is not authorized to acknowledge mission evidence loss.')
-      }
+      // One admin's own signature, as in the desktop app. A roster name is not enough.
+      const signed = requireBrowserApproval('acknowledgeIngestEvidenceLoss', mission, input.reason, [input], 1)
       const acknowledgedAt = new Date().toISOString()
       state = {
         ...state,
         evidenceLossByMission: acknowledgeBrowserEvidenceLoss(
           state.evidenceLossByMission,
           input,
+          signed.admin_name,
           acknowledgedAt,
         ),
         missionEvents: appendEvent(
@@ -1471,8 +1485,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           'mission_evidence_loss_acknowledged',
           acknowledgedAt,
           {
-            admin_name: input.admin_name,
-            reason: input.reason,
+            ...signed,
             loss_generation: evidenceLoss.generation,
             resulting_status: mission.status,
           },
@@ -1935,32 +1948,10 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         throw new Error('Archived missions remain read-only and cannot be unlocked.')
       }
 
-      const settings = readBrowserSettings()
-      if (!settings.missionDefaults.adminRoster.includes(input.admin_name)) {
-        state = {
-          ...state,
-          missionEvents: appendEvent(
-            appendEvent(state.missionEvents, input.mission_id, 'mission_unlock_requested', new Date().toISOString(), {
-              admin_name: input.admin_name,
-              reason: input.reason,
-              resulting_status: 'finalized',
-            }),
-            input.mission_id,
-            'mission_unlock_denied',
-            new Date().toISOString(),
-            {
-              admin_name: input.admin_name,
-              reason: input.reason,
-              resulting_status: 'finalized',
-            },
-          ),
-        }
-        save()
-        throw new Error('Selected admin is not authorized to unlock finalized missions.')
-      }
       if (input.reason.trim() === '') {
         throw new Error('Unlock reason is required.')
       }
+      const approved = requireBrowserApproval('unlockFinalizedMission', mission, input.reason, input)
 
       const unlockedMission = {
         ...mission,
@@ -1973,16 +1964,14 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           ...state,
           missionEvents: appendEvent(
             appendEvent(state.missionEvents, input.mission_id, 'mission_unlock_requested', new Date().toISOString(), {
-              admin_name: input.admin_name,
-              reason: input.reason,
+              ...approved,
               resulting_status: 'finalized',
             }),
             input.mission_id,
             'mission_unlocked',
             new Date().toISOString(),
             {
-              admin_name: input.admin_name,
-              reason: input.reason,
+              ...approved,
               resulting_status: 'finished',
             },
           ),
@@ -2006,11 +1995,8 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         || archive.availability !== 'present' || currentArchive?.id !== archive.id) {
         throw new Error('The selected verified archive is not the current correction predecessor.')
       }
-      const settings = readBrowserSettings()
-      if (!settings.missionDefaults.adminRoster.includes(input.admin_name)) {
-        throw new Error('Selected admin is not authorized to restore archived missions.')
-      }
       if (input.reason.trim() === '') throw new Error('Correction reason is required.')
+      const approved = requireBrowserApproval('restoreMissionForCorrection', mission, input.reason, input)
       const unlockedMission = {
         ...mission,
         status: 'finished' as const,
@@ -2022,8 +2008,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         ...state,
         missionEvents: appendEvent(
           appendEvent(state.missionEvents, input.mission_id, 'mission_unlock_requested', requestedAt, {
-            admin_name: input.admin_name,
-            reason: input.reason,
+            ...approved,
             resulting_status: 'finalized',
             storage_state: 'archived',
             archive_id: input.archiveId,
@@ -2032,8 +2017,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           'mission_unlocked',
           new Date().toISOString(),
           {
-            admin_name: input.admin_name,
-            reason: input.reason,
+            ...approved,
             restored_from_archive_id: input.archiveId,
             resulting_status: 'finished',
             storage_state: 'live',
@@ -2448,7 +2432,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       if (input.id != null && state.drawings.some((drawing) => drawing.id === input.id)) {
         throw new Error(`Drawing ${input.id} already exists; only a new drawing can be saved this way.`)
       }
-      const drawing = await getBrowserHarnessStore().upsertDrawing(input)
+      const drawing = await store.upsertDrawing(input)
       const siblings = state.drawings.filter((candidate) => candidate.mission_id === drawing.mission_id
         && candidate.type === drawing.type && candidate.retired_at == null && candidate.id !== drawing.id)
       return { drawing, catalogEntries: showNewDrawingLayerInBrowser(drawing, siblings) }
@@ -3108,7 +3092,64 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
     },
   }
 
-  return browserHarnessStore as BrowserHarnessStore
+  /** Holds every change to a closed search for two admins, as the desktop app does. */
+  const gated: Record<string, unknown> = {}
+  for (const name of APPROVABLE_METHODS) {
+    // Asks for its own, single signature.
+    if (name === 'acknowledgeIngestEvidenceLoss') continue
+    // Ask for theirs only once the change is known to be possible.
+    if (name === 'confirmBreadcrumbRemoval' || name === 'restoreBreadcrumbRemoval') continue
+    const method = store[name as keyof BrowserHarnessStore] as ((...input: unknown[]) => Promise<unknown>) | undefined
+    if (method === undefined) continue
+    gated[name] = async (...input: unknown[]) => {
+      const fields = (typeof input[0] === 'object' && input[0] !== null ? input[0] : {}) as Record<string, unknown>
+      const ids = [input[0], fields.id, fields.import_id, fields.importId]
+      const item = [
+        ...state.markers, ...state.drawings, ...state.helicopters, ...state.gpxImports,
+        ...state.searchAreas, ...state.searchAssignments, ...state.searchPasses,
+      ].find(({ id }) => ids.includes(id))
+      // The saved record says which search it belongs to, whatever the request claims.
+      const mission = findMission(String(item?.mission_id ?? fields.mission_id ?? ''), state.missions)
+      if (mission?.status === 'finished') {
+        recordApproval(name, mission, null, input)
+      }
+      return method(...input)
+    }
+  }
+  browserAdminAccess.readLostHistory = (missionId) => ({
+    missionName: findMission(missionId, state.missions)?.name ?? '', gaps: listBrowserLostHistory(missionId, state),
+  })
+  browserHarnessStore = withAdminApproval({ ...store, ...gated })
+  return browserHarnessStore
+}
+
+/** The unfinished downloads of one synthetic search, as the desktop app lists them. */
+function listBrowserLostHistory(missionId: string, state: BrowserHarnessState): readonly LostHistoryGap[] {
+  return state.participantBackfillCheckpoints
+    .filter((checkpoint) => checkpoint.mission_id === missionId && checkpoint.completed === 0)
+    .map((checkpoint) => ({
+      deviceId: checkpoint.traccar_device_id,
+      deviceName: state.devices.find((device) => device.mission_id === missionId && device.device_id === checkpoint.traccar_device_id)?.name ?? null,
+      missingFrom: checkpoint.reconciled_until, missingTo: checkpoint.window_to, savedPositions: 0,
+    }))
+}
+
+/** The permanent warning, in the shape Review reads. */
+function readBrowserLostHistory(missionId: string, state: BrowserHarnessState): Pick<MissionReviewReadResult, 'lostHistory'> {
+  const lostHistory = findMission(missionId, state.missions)?.lost_history
+  return lostHistory === undefined ? {} : { lostHistory }
+}
+
+/** Synthetic admins for browser tests. None exist until a test sets them up. */
+export const browserAdminAccess = createBrowserAdminAccess()
+
+/** Who approved this exact request, in the shape the desktop app records, or a request to approve it. */
+function requireBrowserApproval(name: string, mission: Mission, reason: string | null, input: unknown, needed = 2) {
+  const approval = browserAdminAccess.requireApproval(name, [`Search: ${mission.name}`], reason, JSON.stringify([name, input]), needed)
+  return {
+    admin_name: approval.approvedBy[0]!, reason: approval.reason, approval_rule: needed === 1 ? 'one_admin' : 'two_admins',
+    approval_id: approval.approvalId, approvals: approval.approvedBy.map((admin_name) => ({ admin_name })),
+  }
 }
 
 export function readBrowserHarnessState(): BrowserHarnessState {
@@ -4720,38 +4761,6 @@ function isStorageQuotaError(error: unknown): boolean {
   )
 }
 
-function readBrowserSettings(): {
-  readonly missionDefaults: {
-    readonly adminRoster: readonly string[]
-  }
-} {
-  if (typeof window === 'undefined') {
-    return { missionDefaults: { adminRoster: [] } }
-  }
-
-  try {
-    const raw = window.localStorage.getItem('sartracker:browser-settings')
-    if (raw === null) {
-      return { missionDefaults: { adminRoster: [] } }
-    }
-
-    const parsed = JSON.parse(raw) as {
-      missionDefaults?: {
-        adminRoster?: readonly string[]
-      }
-    }
-
-    return {
-      missionDefaults: {
-        adminRoster: Array.isArray(parsed.missionDefaults?.adminRoster)
-          ? parsed.missionDefaults?.adminRoster ?? []
-          : [],
-      },
-    }
-  } catch {
-    return { missionDefaults: { adminRoster: [] } }
-  }
-}
 
 function replaceMission(
   state: BrowserHarnessState,

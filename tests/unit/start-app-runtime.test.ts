@@ -369,7 +369,6 @@ describe('app runtime startup', () => {
     expect(useIngestHealthStore.getState().evidenceHealth).toEqual(healthyEvidence())
     await governanceStore.unlockFinalizedMission({
       mission_id: activeMission.id,
-      admin_name: 'Duty Admin',
       reason: 'Review correction.',
     })
     expect(useIngestHealthStore.getState().evidenceHealth).toMatchObject({

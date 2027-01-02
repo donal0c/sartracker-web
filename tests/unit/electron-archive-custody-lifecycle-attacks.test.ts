@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { withTwoAdmins } from './helpers/two-admin-approval'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
@@ -42,7 +43,7 @@ const { startArchiveVerifyWorker } = require('../../electron/archive-verify-runn
     input: Readonly<Record<string, unknown>>,
   ) => ArchiveWorkerOperation
 }
-const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+const { createElectronMissionStore: openMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (options: {
     readonly userDataPath: string
     readonly readAdminRoster?: () => Promise<readonly string[]>
@@ -56,6 +57,9 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
     ) => ArchiveWorkerOperation
   }) => MissionStore
 }
+
+/** Every later call is one that two synthetic admins approved; who may change a closed search is tested elsewhere [DON-220]. */
+const createElectronMissionStore: typeof openMissionStore = (options) => withTwoAdmins(openMissionStore(options))
 
 type ArchiveWorkerOperation = Promise<Readonly<Record<string, unknown>>> & {
   readonly workerExited: Promise<void>

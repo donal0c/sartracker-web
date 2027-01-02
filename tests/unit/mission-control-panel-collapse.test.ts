@@ -120,6 +120,31 @@ describe('MissionControlPanel collapse behavior', () => {
       .toContain('participant history backfill is incomplete')
   })
 
+  it('offers the lost-history way out only for missing history, and only where admins can sign [DON-220]', async () => {
+    const { MissionControlPanel } = await import('../../src/components/mission-control-panel')
+    const gone = () => query('[data-testid="mission-history-gone"]')
+    const setLostHistoryOpen = vi.fn()
+    const refused = { actionError: 'Earlier tracks are missing.', showFinishDialog: true, historyRetry: { busy: false, note: null }, setLostHistoryOpen }
+    const show = (model: Partial<MissionControlViewModel>) => {
+      act(() => root?.unmount())
+      host?.remove()
+      missionControlMock.model = createModel(model)
+      render(React.createElement(MissionControlPanel))
+    }
+    show(refused)
+    expect(gone()).toBeNull()
+    vi.stubGlobal('sartrackerElectron', { adminAccess: vi.fn() })
+    try {
+      show({ ...refused, historyRetry: null })
+      expect(gone()).toBeNull()
+      show(refused)
+      click('[data-testid="mission-history-gone"]')
+      expect(setLostHistoryOpen).toHaveBeenCalledWith(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('renders the bounded encrypted archive custody flow instead of the legacy confirmation', async () => {
     const { MissionControlPanel } = await import('../../src/components/mission-control-panel')
     missionControlMock.model = createModel({
@@ -322,9 +347,14 @@ function createModel(overrides: Partial<MissionControlViewModel> = {}): MissionC
     setShowEvidenceLossDialog: vi.fn(),
     governanceBusy: false,
     governanceFeedback: null,
-    adminRoster: [],
-    selectedAdmin: '',
-    setSelectedAdmin: vi.fn(),
+    adminReadiness: 'ready',
+    recheckAdmins: vi.fn(),
+    openAdminSettings: vi.fn(),
+    lostHistoryMissionId: null,
+    setLostHistoryOpen: vi.fn(),
+    historyRetry: null,
+    retryHistoryFetch: vi.fn(async () => {}),
+    finishBusy: false,
     unlockReason: '',
     setUnlockReason: vi.fn(),
     evidenceLossReason: '',

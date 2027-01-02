@@ -42,6 +42,23 @@ describe('startOutingRuntime [DON-270]', () => {
     expect(store.endOuting).toHaveBeenCalledOnce()
   })
 
+  it('ends a day at the moment it was asked for, however long approval takes [DON-220]', async () => {
+    vi.useFakeTimers({ now: new Date('2026-08-23T22:00:00.000Z') })
+    try {
+      const store = createStore()
+      store.endOuting.mockImplementationOnce(async () => {
+        await vi.advanceTimersByTimeAsync(5 * 60_000)
+        return FIRST_OUTING
+      })
+      const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: () => undefined })
+      await runtime.refreshMission('mission-1')
+      await runtime.endOuting(FIRST_OUTING.id)
+      expect(store.endOuting).toHaveBeenCalledWith({ mission_id: 'mission-1', outing_id: FIRST_OUTING.id, ended_at: '2026-08-23T22:00:00.000Z' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps verified boundaries on rejected edits but requires a complete reload after failure [DON-400]', async () => {
     const store = createStore()
     const states: unknown[] = []
@@ -225,6 +242,7 @@ describe('startOutingRuntime [DON-270]', () => {
     expect(store.endOuting).toHaveBeenCalledWith({
       mission_id: 'mission-1',
       outing_id: 'outing-1',
+      ended_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u),
     })
   })
 

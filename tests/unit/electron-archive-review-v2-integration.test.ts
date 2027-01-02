@@ -9,6 +9,7 @@ import { projectReplayMap } from '../../src/features/mission-review/replay-map-p
 import type { MissionReplayReadResult } from '../../src/infrastructure/mission-store/tauri-mission-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { tm65ToWgs84, wgs84ToITM } from '../../src/lib/coordinates'
+import { asLostHistorySigner, withTwoAdmins, withoutAdmins } from './helpers/two-admin-approval'
 
 const require = createRequire(import.meta.url)
 const nodeFs = require('node:fs') as typeof import('node:fs')
@@ -16,11 +17,14 @@ const Database = require('better-sqlite3') as new (
   databasePath: string,
   options?: Readonly<Record<string, unknown>>,
 ) => TestDatabase
-const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+const { createElectronMissionStore: openMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (
     options: Readonly<Record<string, unknown>>,
   ) => MissionStore
 }
+
+/** Every later call is one that two synthetic admins approved; who may change a closed search is tested elsewhere [DON-220]. */
+const createElectronMissionStore: typeof openMissionStore = (options) => withTwoAdmins(openMissionStore(options))
 const { createArchiveReviewSessionManager } = require(
   '../../electron/archive-review-sessions.cjs',
 ) as {
@@ -107,7 +111,12 @@ type MissionStore = {
   readonly createOuting: (input: Readonly<Record<string, unknown>>) => Promise<unknown>
   readonly listOutings: (id: string) => Promise<readonly { id: string }[]>
   readonly upsertSearchArea: (input: Readonly<Record<string, unknown>>) => Promise<unknown>
-  readonly finishMission: (missionId: string) => Promise<unknown>
+  readonly finishMission: (missionId: string, lostHistory?: object) => Promise<unknown>
+  readonly selectMissionParticipants: (input: Readonly<Record<string, unknown>>) => Promise<unknown>
+  readonly listMissions: () => Promise<readonly { readonly id: string }[]>
+  readonly readCoverageManifest: (missionId: string) => Promise<unknown>
+  readonly readCoverageClaim: (input: Readonly<Record<string, unknown>>) => Promise<unknown>
+  readonly readMissionReview: (input: Readonly<Record<string, unknown>>) => Promise<unknown>
   readonly finalizeMission: (
     missionId: string,
     custody: { readonly passphrase: string; readonly recoveryCode: string },
@@ -1151,6 +1160,121 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
       store.close()
     }
   }, 30_000)
+
+  it('keeps the lost-history warning in archive review, after clean-up and after an archived restore [DON-220]', async () => {
+    const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-archive-review-correction-'))
+    temporaryDirectories.add(userDataPath)
+    const reviewRoot = path.join(userDataPath, 'archive-review')
+    const archiveDirectory = path.join(userDataPath, 'archives')
+    const store = createElectronMissionStoreWithCorrectionUtility({
+      userDataPath,
+      readAdminRoster: async () => ['Duty Admin'],
+    })
+    let manager: ArchiveReviewSessionManager | null = null
+    try {
+      const mission = await seedReviewMission(store)
+      await store.selectMissionParticipants({
+        mission_id: mission.id, groups: [], devices: [{ traccar_device_id: 'tracker-archive-review' }], selected_by: 'Synthetic',
+      })
+      await expect(store.finishMission(mission.id)).rejects.toThrow(/history backfill/u)
+      await asLostHistorySigner(mission.id, store, () => withoutAdmins(store).finishMission(mission.id, {}))
+      const warning = { unreadable: false, adminName: 'Duty Admin', confirmation: 'Rang the host.', gaps: [{ deviceId: 'tracker-archive-review', missingFrom: '2026-08-29T08:00:00.000Z' }] }
+      const expectWarning = async () => {
+        const listed = (await store.listMissions()).find(({ id }) => id === mission.id)
+        expect(listed).toMatchObject({ lost_history: warning })
+      }
+      await expectWarning()
+      const finalized = await store.finalizeMission(
+        mission.id,
+        { passphrase: PASSPHRASE, recoveryCode: RECOVERY_CODE },
+        { operationId: CREATE_OPERATION_ID, onProgress: () => undefined },
+      )
+      manager = createArchiveReviewSessionManager({
+        reviewRoot,
+        archiveDirectory,
+        registry: {
+          issueReviewTicket: (archiveId) => store.issueMissionArchiveReviewTicket(archiveId),
+          recordReviewOpened: (input) => store.recordMissionArchiveReviewOpened(input),
+          recordReviewClosed: (input) => store.recordMissionArchiveReviewClosed(input),
+          recordReviewMutationDenied: (input) => store.recordMissionArchiveReviewMutationDenied(input),
+        },
+      })
+      await manager.sweepStartup()
+      const initial = await manager.open({
+        senderId: SENDER_ID,
+        request: {
+          archiveId: finalized.archive.id,
+          containerVersion: 2,
+          operationId: OPEN_OPERATION_ID,
+          slotType: 'passphrase',
+        },
+        secret: PASSPHRASE,
+      })
+      const reviewed = await createManagerFacade(manager, initial.sessionId).call('readMissionReview', [{
+        missionId: mission.id, includeTelemetry: false, auditLimit: 1,
+      }, 'lost-history-review'])
+      expect(reviewed).toMatchObject({ lostHistory: warning })
+      await manager.close({ senderId: SENDER_ID, sessionId: initial.sessionId })
+      await store.startMissionCleanup({
+        missionId: mission.id,
+        archiveId: finalized.archive.id,
+        slotType: 'recovery',
+        secret: RECOVERY_CODE,
+      }, {
+        operationId: REBOUND_RESTORE_OPERATION_ID,
+        reviewActivity: false,
+        onProgress: () => undefined,
+      })
+      await expectWarning()
+      const session = await manager.open({
+        senderId: SENDER_ID,
+        request: {
+          archiveId: finalized.archive.id,
+          containerVersion: 2,
+          operationId: REBOUND_RESTORE_OPERATION_ID,
+          slotType: 'passphrase',
+        },
+        secret: PASSPHRASE,
+      })
+      const correctionUse = manager.beginCorrectionSnapshotUse({
+        senderId: SENDER_ID,
+        sessionId: session.sessionId,
+        operationId: REBOUND_RESTORE_OPERATION_ID,
+        archiveId: finalized.archive.id,
+        cancel: vi.fn(),
+      })
+      const snapshot = await correctionUse.snapshotPromise
+      const restored = await store.unlockFinalizedMission({
+        mission_id: mission.id,
+        archive_id: finalized.archive.id,
+        operation_id: REBOUND_RESTORE_OPERATION_ID,
+        snapshot_path: snapshot.snapshotPath,
+        snapshot_database_identity: snapshot.databaseIdentity,
+        snapshot_database_sha256: snapshot.databaseSha256,
+        attachment_directory: snapshot.attachmentDirectory,
+        attachment_mappings: snapshot.attachmentMappings,
+        admin_name: 'Duty Admin',
+        reason: 'Correct a recorded clue.',
+      })
+      expect(restored).toMatchObject({ status: 'finished', storage_state: 'live' })
+      await expectWarning()
+      expect(await store.readMissionReview({ missionId: mission.id, includeTelemetry: false, auditLimit: 1 })).toMatchObject({ lostHistory: warning })
+      // The unfinished downloads are not archived, so the record alone must keep history from being called complete.
+      expect(await store.readCoverageManifest(mission.id)).toMatchObject({ backfillIncomplete: true })
+      expect(await store.readCoverageClaim({ missionId: mission.id, selectedKeys: [] })).toMatchObject({ blockers: expect.arrayContaining(['backfill_incomplete']) })
+      await manager.completeCorrectionSnapshot({
+        senderId: SENDER_ID,
+        sessionId: session.sessionId,
+        operationId: REBOUND_RESTORE_OPERATION_ID,
+        archiveId: finalized.archive.id,
+        lease: correctionUse.lease,
+      })
+    } finally {
+      await manager?.prepareClose().catch(() => undefined)
+      await store.prepareClose().catch(() => undefined)
+      store.close()
+    }
+  }, 120_000)
 
   it('completes the real archive-review correction close audit after archived restore', async () => {
     const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-archive-review-correction-'))

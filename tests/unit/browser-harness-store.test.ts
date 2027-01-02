@@ -2,8 +2,12 @@ import { createRequire } from 'node:module'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { approveInBrowser } from './helpers/browser-admin-approval'
+import { useAdminApprovalStore } from '../../src/features/admin-sign-off/admin-approval'
+import { BROWSER_ADMIN_PASSPHRASE } from '../../src/features/browser-validation/browser-admin-access'
 import { installBrowserHarnessApi } from '../../src/features/browser-validation/browser-harness-api'
 import {
+  browserAdminAccess,
   getBrowserHarnessStore,
   readBrowserHarnessState,
   resetBrowserHarnessStore,
@@ -236,6 +240,8 @@ describe('browser harness position persistence', () => {
 })
 
 describe('browser harness store', () => {
+  let stopApproving = (): void => undefined
+
   beforeEach(() => {
     resetBrowserHarnessStore(false)
     window.sessionStorage.clear()
@@ -244,6 +250,8 @@ describe('browser harness store', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    stopApproving()
+    browserAdminAccess.setAdmins([])
   })
 
   it('persists devices and positions for the active mission', async () => {
@@ -619,7 +627,7 @@ describe('browser harness store', () => {
     await expect(store.listGroupMembershipEvents(directBeforeGroupMission.id)).resolves.toEqual([])
   })
 
-  it('finalizes and unlocks a mission using the configured admin roster', async () => {
+  it('finalizes a mission and unlocks it only after two admins approve', async () => {
     window.localStorage.setItem(
       'sartracker:browser-settings',
       JSON.stringify({
@@ -651,16 +659,24 @@ describe('browser harness store', () => {
       }),
     ).rejects.toThrow(/Cannot write data to finished mission .* resume the mission or unlock it first/)
 
+    // Being on the roster is no longer enough.
+    const reason = 'Need to correct mission notes'
+    await expect(store.unlockFinalizedMission({ mission_id: mission.id, reason })).rejects.toThrow(/two are not set up/)
+    expect(readBrowserHarnessState().missions[0]?.status).toBe('finalized')
+
+    stopApproving = approveInBrowser('Ops Lead', 'Second Admin')
     const unlocked = await store.unlockFinalizedMission({
       mission_id: mission.id,
-      admin_name: 'Ops Lead',
       reason: 'Need to correct mission notes',
     })
     expect(unlocked.status).toBe('finished')
     expect(await store.listMissionEvents(mission.id)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ event_type: 'mission_finalized' }),
-        expect.objectContaining({ event_type: 'mission_unlocked' }),
+        expect.objectContaining({
+          event_type: 'mission_unlocked',
+          details_json: expect.stringMatching(/"two_admins".*Ops Lead.*Second Admin/u),
+        }),
       ]),
     )
   })
@@ -887,7 +903,6 @@ describe('browser harness store', () => {
     await expect(store.listMissionArchives(mission.id)).resolves.toHaveLength(1)
     await expect(store.unlockFinalizedMission({
       mission_id: mission.id,
-      admin_name: 'Ops Lead',
       reason: 'Archived missions must stay read-only.',
     })).rejects.toThrow(/archived.*read-only|read-only.*archived/iu)
 
@@ -917,9 +932,9 @@ describe('browser harness store', () => {
     expect(firstSnapshot?.missionEvents.map((event) => event.event_type)).toContain('mission_finalized')
 
     vi.setSystemTime(new Date('2026-08-30T10:00:00.000Z'))
+    stopApproving = approveInBrowser('Duty Admin', 'Second Admin')
     await expect(store.unlockFinalizedMission({
       mission_id: mission.id,
-      admin_name: 'Duty Admin',
       reason: 'Correct the synthetic browser mission.',
     })).resolves.toMatchObject({ status: 'finished' })
     vi.setSystemTime(new Date('2026-08-30T11:00:00.000Z'))
@@ -982,16 +997,57 @@ describe('browser harness store', () => {
       archiveId: first.archive.id,
       operationId: '44444444-4444-4444-8444-444444444444',
       sessionId: '55555555-5555-4555-8555-555555555555',
-      admin_name: 'Duty Admin',
       reason: 'A stale predecessor must not authorize correction.',
     })).rejects.toThrow(/current correction predecessor/iu)
   })
 
+  it('needs two fresh approvals each time a GPX track moves in a reopened search [DON-220]', async () => {
+    const store = getBrowserHarnessStore()
+    const mission = await store.createMission({ name: 'Reopened search' })
+    const first = await store.createOuting({ mission_id: mission.id, label: 'Day 1' })
+    const track = await store.upsertGpxImport({
+      mission_id: mission.id, source_path: '/synthetic/route.gpx', file_name: 'route.gpx', display_name: 'Route',
+      geometry_json: '{"type":"MultiLineString","coordinates":[]}',
+    })
+    await store.finishMission(mission.id)
+    await finalizeBrowserHarnessMission(store, mission.id)
+    browserAdminAccess.setAdmins(['Ops Lead', 'Duty Admin'])
+    /** Runs one change and has both admins approve it, or fails if nobody was asked. */
+    const approved = async <T>(change: () => Promise<T>): Promise<T> => {
+      let asked = false
+      const result = change().then((value) => { if (!asked) throw new Error('Nobody was asked.'); return value })
+      await Promise.race([vi.waitFor(() => expect(useAdminApprovalStore.getState().open).not.toBeNull()), result])
+      asked = true
+      const { approvalId, settle } = useAdminApprovalStore.getState().open!
+      for (const adminId of ['admin-1', 'admin-2']) {
+        expect(await browserAdminAccess.port({ action: 'approve', approvalId, adminId, passphrase: BROWSER_ADMIN_PASSPHRASE, reason: 'Synthetic.' })).toMatchObject({ code: 'done' })
+      }
+      settle(null)
+      return result
+    }
+    await approved(() => store.unlockFinalizedMission({ mission_id: mission.id, reason: 'Synthetic.' }))
+    const move = (revision: number) => store.assignGpxImportToOuting({
+      import_id: track.id, outing_id: first.id, expected_source_path: track.source_path, expected_revision_sequence: revision,
+    })
+    await approved(() => move(1))
+    await approved(() => move(2))
+    const approvals = (await store.listMissionEvents(mission.id)).filter((event) => event.event_type === 'closed_edit_approved')
+    expect(approvals).toHaveLength(2)
+  })
+
+  it('forgets a cancelled approval to add an admin, as the desktop app does [DON-220]', async () => {
+    const { port } = browserAdminAccess
+    browserAdminAccess.setAdmins(['Ops Lead', 'Duty Admin'])
+    const ask = async () => (await port({ action: 'askToAdd', adminName: 'Third' })).approval!
+    const first = await ask()
+    for (const adminId of ['admin-1', 'admin-2']) await port({ action: 'approve', approvalId: first.approvalId, adminId, passphrase: BROWSER_ADMIN_PASSPHRASE, reason: '' })
+    await port({ action: 'cancel' })
+    expect((await port({ action: 'beginEnrolment', adminName: 'Third', passphrase: 'x' })).code).toBe('not_allowed')
+    expect(await ask()).toMatchObject({ approvedBy: [] })
+    expect((await port({ action: 'askToAdd', adminName: 'ops lead' })).code).toBe('exists')
+  })
+
   it('keeps a browser evidence gap critical while allowing audited closure [DON-276]', async () => {
-    window.localStorage.setItem(
-      'sartracker:browser-settings',
-      JSON.stringify({ missionDefaults: { adminRoster: ['Ops Lead'] } }),
-    )
     const store = getBrowserHarnessStore()
     const mission = await store.createMission({ name: 'Evidence Gap Mission' })
     await store.recordIngestEvidenceLoss({
@@ -1001,11 +1057,17 @@ describe('browser harness store', () => {
     await store.finishMission(mission.id)
 
     await expect(finalizeBrowserHarnessMission(store, mission.id)).rejects.toThrow(/evidence health/iu)
-    await expect(store.acknowledgeIngestEvidenceLoss({
-      mission_id: mission.id,
-      admin_name: 'Ops Lead',
-      reason: 'Known runtime loss reviewed.',
-    })).resolves.toMatchObject({
+    const input = { mission_id: mission.id, reason: 'Known runtime loss reviewed.' }
+    browserAdminAccess.setAdmins([])
+    await expect(store.acknowledgeIngestEvidenceLoss(input)).rejects.toThrow(/One admin must sign/u)
+    browserAdminAccess.setAdmins(['Ops Lead'])
+    const signing = store.acknowledgeIngestEvidenceLoss(input)
+    await vi.waitFor(() => expect(useAdminApprovalStore.getState().open).not.toBeNull())
+    const { approvalId, settle } = useAdminApprovalStore.getState().open!
+    await expect(browserAdminAccess.port({ action: 'approve', approvalId, adminId: 'admin-1', passphrase: BROWSER_ADMIN_PASSPHRASE, reason: '' }))
+      .resolves.toMatchObject({ code: 'done', approval: { needed: 1 } })
+    settle(null)
+    await expect(signing).resolves.toMatchObject({
       state: 'critical',
       acknowledgedLoss: { adminName: 'Ops Lead' },
     })
@@ -1183,9 +1245,9 @@ describe('browser harness store', () => {
       state: 'finalized', event_type: 'mission_finalized',
     })
     vi.setSystemTime(new Date('2026-08-20T13:00:00.000Z'))
+    stopApproving = approveInBrowser('Ops Lead', 'Second Admin')
     await store.unlockFinalizedMission({
       mission_id: mission.id,
-      admin_name: 'Ops Lead',
       reason: 'Correct retained mission evidence.',
     })
     await expect(readLifecycle()).resolves.toMatchObject({

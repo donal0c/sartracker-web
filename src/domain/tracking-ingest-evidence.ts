@@ -11,7 +11,6 @@ export type AcknowledgedIngestEvidenceLoss = {
 
 export type AcknowledgeIngestEvidenceLossInput = {
   readonly mission_id: string
-  readonly admin_name: string
   readonly reason: string
 }
 

@@ -643,6 +643,7 @@ export async function startMissionReviewRuntime(
         correctionAuthorized: reviewRead.correctionAuthorized
           ?? selectedMission.correction_authorized === true,
         finishKnownAt: reviewRead.finishKnownAt,
+        lostHistory: reviewRead.lostHistory,
         info,
         events,
         markers,

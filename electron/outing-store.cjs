@@ -9,6 +9,18 @@ function createOutingStore(options) {
   const faultInjection = options.faultInjection ?? {}
   const recordCoverageInvalidation = options.recordCoverageInvalidation ?? (() => undefined)
   const recordEvidenceVersion = options.recordEvidenceVersion ?? (() => undefined)
+  /** Writes the audit event, preceded by the approval when the search is closed. */
+  const insertAudit = (...audit) => {
+    options.recordClosedEditApproval?.(audit[1])
+    return writeAudit(...audit)
+  }
+  /** Allows edits while a search is open, and two-admin edits once it is finished. */
+  const assertMissionAllowsBookkeeping = (mission) => {
+    assertMissionUnlocked(db, mission)
+    if (mission.status !== 'finished') return
+    if (options.assertClosedEditApproved === undefined) throw new Error('This search is closed; two admins must approve changes.')
+    options.assertClosedEditApproved(mission.id)
+  }
 
   return {
     createOuting(input) {
@@ -64,7 +76,9 @@ function createOutingStore(options) {
 
     endOuting(input) {
       const mission = requireMission(db, input?.mission_id)
-      assertMissionAllowsBookkeeping(db, mission)
+      // Approval takes time, so the admins must be shown, and approve, one exact time.
+      if (mission.status === 'finished' && (input?.ended_at ?? null) === null) throw new Error('Enter the time this day ended. This search is closed, so the time cannot be taken from the clock.')
+      assertMissionAllowsBookkeeping(mission)
       const existing = requireOuting(db, mission.id, input?.outing_id)
       if (existing.ended_at !== null) {
         throw new Error(`Outing "${existing.label}" has already ended.`)
@@ -110,7 +124,7 @@ function createOutingStore(options) {
 
     renameOuting(input) {
       const mission = requireMission(db, input?.mission_id)
-      assertMissionAllowsBookkeeping(db, mission)
+      assertMissionAllowsBookkeeping(mission)
       const existing = requireOuting(db, mission.id, input?.outing_id)
       const label = normalizeLabel(input?.label)
       if (label === existing.label) return existing
@@ -141,7 +155,7 @@ function createOutingStore(options) {
 
     editOutingBoundaries(input) {
       const mission = requireMission(db, input?.mission_id)
-      assertMissionAllowsBookkeeping(db, mission)
+      assertMissionAllowsBookkeeping(mission)
       const existing = requireOuting(db, mission.id, input?.outing_id)
       const timestamp = readNow()
       const startedAt = input?.started_at === undefined
@@ -224,8 +238,8 @@ function assertMissionCanCreateOuting(mission) {
   }
 }
 
-/** Allows closing/correcting known outings until finalization locks the record. */
-function assertMissionAllowsBookkeeping(db, mission) {
+/** Refuses outing changes once finalization has locked the record, or is doing so. */
+function assertMissionUnlocked(db, mission) {
   if (mission.status === 'finalized') {
     throw new Error('Cannot change an outing on a finalized mission; it is read-only.')
   }
@@ -323,7 +337,7 @@ function assertNoOverlap(db, candidate) {
 }
 
 /** Inserts the mutation audit record inside the owning transaction. */
-function insertAudit(db, missionId, eventType, timestamp, details) {
+function writeAudit(db, missionId, eventType, timestamp, details) {
   const eventId = randomUUID()
   db.prepare(
     `INSERT INTO mission_events (

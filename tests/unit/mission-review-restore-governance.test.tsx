@@ -27,6 +27,7 @@ import {
 import { startMissionGovernanceRuntime } from '../../src/features/mission/start-mission-governance-runtime'
 import type { ArchiveReviewPublicSession } from '../../src/infrastructure/archive-review/archive-review-types'
 import type { Mission, MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import { withTwoAdmins } from './helpers/two-admin-approval'
 
 const { createElectronMissionStore } = createRequire(import.meta.url)(
   '../../electron/mission-store.cjs',
@@ -57,7 +58,7 @@ describe('Mission panel after Restore for correction [DON-467]', { timeout: 60_0
     globalThis.IS_REACT_ACT_ENVIRONMENT = true
     await import('../../src/features/mission-review/mission-archive-review-operator-ui')
     userDataPath = await mkdtemp(path.join(tmpdir(), 'sar-restore-governance-'))
-    store = createElectronMissionStore({ userDataPath, readAdminRoster: async () => ['Duty Admin'] })
+    store = withTwoAdmins(createElectronMissionStore({ userDataPath, readAdminRoster: async () => [] }))
     failAfterCommit = false
     mission = await store.createMission({ name: NAME })
     await store.finishMission(mission.id)
@@ -92,7 +93,7 @@ describe('Mission panel after Restore for correction [DON-467]', { timeout: 60_0
       controller: {
         refreshTimeline: vi.fn().mockResolvedValue(true),
         closeArchiveReview: vi.fn().mockResolvedValue(undefined),
-        restoreForCorrection: async (input: { readonly admin_name: string, readonly reason: string }) => {
+        restoreForCorrection: async (input: { readonly reason: string }) => {
           await store.unlockFinalizedMission({ mission_id: mission.id, ...input })
           useMissionArchiveReviewStore.setState({ phase: 'idle', activeSession: null, activeArchiveId: null })
           if (failAfterCommit) throw new Error('Archive correction committed; recovery is required.')
@@ -168,7 +169,6 @@ describe('Mission panel after Restore for correction [DON-467]', { timeout: 60_0
 
   /** Fills the correction form and presses Restore for correction. */
   async function restore(): Promise<void> {
-    fill('archive-review-correction-admin', 'Duty Admin')
     fill('archive-review-correction-reason', 'Correct the clue description.')
     await press('archive-review-restore-correction')
     await waitUntil(() => expect(useMissionArchiveReviewStore.getState().phase).toBe('idle'))

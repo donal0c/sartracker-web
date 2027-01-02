@@ -213,7 +213,7 @@ describe('startMissionGovernanceRuntime', () => {
       applyRuntime,
     })
 
-    await runtime.unlockGovernanceMission({ mission_id: 'mission-old', admin_name: 'Admin', reason: 'Correction' })
+    await runtime.unlockGovernanceMission({ mission_id: 'mission-old', reason: 'Correction' })
 
     expect(applyRuntime).toHaveBeenLastCalledWith(expect.objectContaining({ governanceMission: unlocked }))
   })
@@ -478,14 +478,12 @@ describe('startMissionGovernanceRuntime', () => {
     await expect(
       runtime.unlockGovernanceMission({
         mission_id: FINALIZED_MISSION.id,
-        admin_name: 'Ops Lead',
         reason: 'Need to edit mission data',
       }),
     ).resolves.toEqual(FINISHED_MISSION)
 
     expect(unlockFinalizedMission).toHaveBeenCalledWith({
       mission_id: FINALIZED_MISSION.id,
-      admin_name: 'Ops Lead',
       reason: 'Need to edit mission data',
     })
     expect(requestAutosaveSync).toHaveBeenCalledWith('mission-unlock')
@@ -521,7 +519,6 @@ describe('startMissionGovernanceRuntime', () => {
 
     await expect(runtime.acknowledgeGovernanceEvidenceLoss({
       mission_id: FINISHED_MISSION.id,
-      admin_name: 'Ops Lead',
       reason: 'Known runtime loss reviewed.',
     })).resolves.toMatchObject({
       state: 'critical',
@@ -529,7 +526,6 @@ describe('startMissionGovernanceRuntime', () => {
     })
     expect(acknowledgeIngestEvidenceLoss).toHaveBeenCalledWith({
       mission_id: FINISHED_MISSION.id,
-      admin_name: 'Ops Lead',
       reason: 'Known runtime loss reviewed.',
     })
     expect(requestAutosaveSync).toHaveBeenCalledWith('mission-evidence-loss-acknowledgement')

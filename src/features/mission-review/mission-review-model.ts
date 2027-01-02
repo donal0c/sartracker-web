@@ -1,3 +1,4 @@
+import type { LostHistory } from '../../../shared/lost-history.mjs'
 import type {
   Device,
   Drawing,
@@ -66,6 +67,7 @@ export type MissionReviewSnapshot = {
   readonly mission: Mission
   readonly correctionAuthorized: boolean
   readonly finishKnownAt?: string | undefined
+  readonly lostHistory?: LostHistory | undefined
   readonly summary: MissionReviewSummary
   readonly eventRows: readonly MissionReviewEventRow[]
   readonly markerRows: readonly MissionReviewMarkerRow[]
@@ -76,6 +78,7 @@ type BuildMissionReviewSnapshotInput = {
   readonly mission: Mission
   readonly correctionAuthorized?: boolean
   readonly finishKnownAt?: string | undefined
+  readonly lostHistory?: LostHistory | undefined
   readonly info: MissionStoreInfo
   readonly events: readonly MissionEvent[]
   readonly markers: readonly Marker[]
@@ -109,6 +112,7 @@ export function buildMissionReviewSnapshot(
     mission: input.mission,
     correctionAuthorized: input.correctionAuthorized === true,
     finishKnownAt: input.finishKnownAt,
+    lostHistory: input.lostHistory,
     summary: {
       missionName: input.mission.name,
       missionStatus: input.mission.status,
@@ -380,7 +384,7 @@ function describeMissionEvent(
   const archivePath = readString(details, 'archive_path')
   const updatedBy = readString(details, 'updated_by')
   const attachmentPath = readString(details, 'attachment_path')
-  const adminName = readString(details, 'admin_name')
+  const adminName = readApprovers(details) ?? readString(details, 'admin_name')
   const reason = readString(details, 'reason')
   const sourcePath = readString(details, 'source_path')
   const fileName = readString(details, 'file_name')
@@ -437,6 +441,7 @@ function describeMissionEvent(
         + `${reason === null ? '' : ` Reason: ${reason}`}`
     }
     case 'breadcrumbs_restored': {
+      if (details?.damaged === true) return 'Damaged removal record cleared. It was hiding no breadcrumbs.'
       const count = readCount(details, 'position_count')
       return `${count === null ? 'Breadcrumbs' : `${count.toLocaleString('en-IE')} ${count === 1 ? 'breadcrumb' : 'breadcrumbs'}`} put back on the map.`
     }
@@ -509,6 +514,15 @@ function describeMissionEvent(
       return readString(details, 'custody_outcome') === 'source_absent'
         ? 'The unfinished copy from a cancelled archive was already gone. No finished archive was changed.'
         : 'The unfinished copy from a cancelled archive was cleared to free its space. An empty file stays in its place. No finished archive was changed.'
+    case 'closed_edit_approved': {
+      const change = [readString(details, 'change'), ...(Array.isArray(details?.lines) ? details.lines.slice(1) : [])]
+        .filter((part) => typeof part === 'string').join('; ')
+      return `${change === '' ? 'Change to a closed search' : change}. Admins: ${adminName ?? 'not recorded'}${reason === null ? '' : ` (${reason})`}.`
+    }
+    case 'mission_finished_with_lost_history':
+      return `Finished although tracker history was missing. ${adminName ?? 'An admin'} signed that it is gone for good; SAR Tracker did not prove it.${reason === null ? '' : ` Reason: ${reason}`}`
+    case 'mission_evidence_loss_acknowledged':
+      return `A known gap in the evidence was accepted. Admin: ${adminName ?? 'not recorded'}${reason === null ? '' : ` (${reason})`}.`
     case 'mission_unlock_requested':
     case 'mission_unlock_denied':
     case 'mission_unlocked':
@@ -518,6 +532,14 @@ function describeMissionEvent(
     default:
       return fallback ?? 'Mission event recorded.'
   }
+}
+
+/** Names everyone who approved, or null for records made before two admins were needed [DON-220]. */
+function readApprovers(details: Record<string, unknown> | null): string | null {
+  if (!Array.isArray(details?.approvals)) return null
+  const names = details.approvals.map((approval: unknown) =>
+    readString(approval as Record<string, unknown> | null, 'admin_name') ?? 'unknown')
+  return names.length === 0 ? null : names.join(' and ')
 }
 
 /** Reads a non-negative whole number from event details, or null when absent or malformed. */
@@ -609,6 +631,9 @@ const EVENT_TITLES: Record<
   mission_unlock_requested: { title: 'Unlock Requested', description: 'Unlock requested.' },
   mission_unlock_denied: { title: 'Unlock Denied', description: 'Unlock denied.' },
   mission_unlocked: { title: 'Mission Unlocked', description: 'Mission unlocked for correction.' },
+  mission_finished_with_lost_history: { title: 'Finished Without Lost Tracker History', description: null },
+  mission_evidence_loss_acknowledged: { title: 'Known Evidence Loss Accepted', description: null },
+  closed_edit_approved: { title: 'Closed Search Change Approved', description: null },
   breadcrumbs_removed: { title: 'Breadcrumbs Removed From Map', description: null },
   breadcrumbs_restored: { title: 'Breadcrumbs Put Back On Map', description: null },
   gpx_import_created: { title: 'GPX Import Created', description: null },

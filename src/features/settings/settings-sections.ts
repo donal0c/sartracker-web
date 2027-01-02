@@ -110,6 +110,6 @@ export function countValidationErrorsBySection(
  * @param focusTarget a field another workflow asked Settings to focus, if any
  */
 export function initialSettingsSection(focusTarget: SettingsFocusTarget | null): SettingsSectionId {
-  if (focusTarget === 'admin-roster') return 'mission-defaults'
+  if (focusTarget === 'admin-sign-off') return 'mission-defaults'
   return DEFAULT_SETTINGS_SECTION
 }

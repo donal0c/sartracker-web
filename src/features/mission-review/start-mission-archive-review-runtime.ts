@@ -1,3 +1,4 @@
+import { AdminApprovalRefused } from '../admin-sign-off/admin-approval'
 import type {
   ArchiveReviewBridge,
   ArchiveReviewProgress,
@@ -75,7 +76,6 @@ export type MissionArchiveReviewController = {
   ) => Promise<MissionArchiveInfo>
   readonly cancelArchiveVerification: (operationId: string) => Promise<boolean>
   readonly restoreForCorrection: (input: {
-    readonly admin_name: string
     readonly reason: string
   }) => Promise<void>
   readonly openArchive: (input: MissionArchiveReviewOpenInput) => Promise<void>
@@ -682,7 +682,6 @@ export async function startMissionArchiveReviewRuntime(
 
   /** Restores the authenticated archive snapshot into a new live correction epoch. */
   const restoreForCorrection = async (input: {
-    readonly admin_name: string
     readonly reason: string
   }): Promise<void> => {
     if (disposed || disposing) throw new Error('Archive review runtime is closed.')
@@ -706,9 +705,8 @@ export async function startMissionArchiveReviewRuntime(
     if (typeof dependencies.missionStore.restoreMissionForCorrection !== 'function') {
       throw new Error('Restore for correction is unavailable in this runtime.')
     }
-    if (typeof input?.admin_name !== 'string' || input.admin_name.trim() === ''
-      || typeof input?.reason !== 'string' || input.reason.trim() === '') {
-      throw new Error('Correction authority and reason are required.')
+    if (typeof input?.reason !== 'string' || input.reason.trim() === '') {
+      throw new Error('A correction reason is required.')
     }
     let resolveCorrectionTerminal: () => void = () => undefined
     const terminal = new Promise<void>((resolve) => { resolveCorrectionTerminal = resolve })
@@ -725,7 +723,6 @@ export async function startMissionArchiveReviewRuntime(
           archiveId: session.archiveId,
           operationId,
           sessionId: session.sessionId,
-          admin_name: input.admin_name.trim(),
           reason: input.reason.trim(),
         })
         const correctionStatus = restoreResult.correction
@@ -781,6 +778,11 @@ export async function startMissionArchiveReviewRuntime(
           error: null,
         })
       } catch (error) {
+        // Refused before the archive was touched, so the session is still open and usable.
+        if (error instanceof AdminApprovalRefused) {
+          apply({ phase: 'open', error: null, progress: null })
+          throw error
+        }
         const evidenceRecoveryFacts = readMissionCorrectionEvidenceRecoveryFailure(error)
         const committedAfterIpc = evidenceRecoveryFacts?.committed === true
         const cleanupCompleteAfterIpc = evidenceRecoveryFacts?.cleanupComplete === true

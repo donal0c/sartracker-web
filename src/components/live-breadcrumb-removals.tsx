@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { lazy, useMemo } from 'react'
 
 import { useBreadcrumbRemovalStore } from '../features/breadcrumb-removals/breadcrumb-removal-runtime'
 import { useDrawingStore } from '../features/drawings/drawing-store'
@@ -6,7 +6,12 @@ import { getMapRendererMode } from '../features/map/map-renderer-mode'
 import { useMissionStore } from '../features/mission/mission-store'
 import { useCoverageStore } from '../features/tracking/coverage-store'
 import { useTrackingStore } from '../features/tracking/tracking-store'
-import { BreadcrumbRemovalPanel } from './breadcrumb-removal-panel'
+import { LazyScreenBoundary } from './lazy-screen-boundary'
+
+// Only a running search needs it, so it stays out of app startup.
+const BreadcrumbRemovalPanel = lazy(async () => ({
+  default: (await import('./breadcrumb-removal-panel')).BreadcrumbRemovalPanel,
+}))
 
 /** Removes or puts back breadcrumbs on the live map, for the mission that is running. */
 export function LiveBreadcrumbRemovals() {
@@ -34,6 +39,10 @@ export function LiveBreadcrumbRemovals() {
       </div>
     )
   }
-  return <BreadcrumbRemovalPanel state={state} controller={state.controller} areas={areas} people={people}
-    canPick={getMapRendererMode() === 'maplibre'} previewPlace="map" />
+  return (
+    <LazyScreenBoundary screen="Breadcrumb removal">
+      <BreadcrumbRemovalPanel state={state} controller={state.controller} areas={areas} people={people}
+        canPick={getMapRendererMode() === 'maplibre'} previewPlace="map" />
+    </LazyScreenBoundary>
+  )
 }

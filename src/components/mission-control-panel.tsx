@@ -5,6 +5,7 @@ import { useMissionStore } from '../features/mission/mission-store'
 import { isMissionModelEnabled } from '../features/runtime/mission-model-flag'
 import { LazyScreenBoundary } from './lazy-screen-boundary'
 
+import { hasAdminAccess } from '../features/admin-sign-off/admin-approval'
 import { useMissionControlViewModel, type HistoryRetryState } from '../features/mission/use-mission-control-view-model'
 import { formatMissionDuration } from '../features/mission/mission-timers'
 import { PHOTO_RECORDS_CONFLICT_GUIDANCE, archiveRecoveryGuidance, missionStorageLabel } from '../features/mission/mission-archive-error'
@@ -20,6 +21,7 @@ import {
   useParticipantSectionSummary,
 } from '../features/mission/use-mission-section-summaries'
 import { InlineDecisionDialog } from './inline-decision-dialog'
+import { LostHistoryWarning } from './lost-history-warning'
 import { MAX_MISSION_NAME_BYTES } from '../lib/mission-name'
 
 const MISSION_NAME_INPUT_ID = 'mission-name-input'
@@ -36,6 +38,9 @@ const MissionEvidenceLossDialog = lazy(async () => {
   const module = await import('./mission-evidence-loss-dialog')
   return { default: module.MissionEvidenceLossDialog }
 })
+const MissionLostHistoryDialog = lazy(async () => ({
+  default: (await import('./mission-lost-history-dialog')).MissionLostHistoryDialog,
+}))
 const MissionArchiveCustodyDialog = lazy(async () => {
   const module = await import('../features/mission/mission-archive-custody-dialog')
   return { default: module.MissionArchiveCustodyDialog }
@@ -92,10 +97,9 @@ export function MissionControlPanel({
     startError,
     acknowledgeStartWarning,
     actionError,
-    rosterError,
-    rosterStatus,
-    retryAdminRoster,
-    openAdminRosterSettings,
+    adminReadiness,
+    recheckAdmins,
+    openAdminSettings,
     duplicateWarning,
     showFinishDialog,
     setShowFinishDialog,
@@ -109,9 +113,6 @@ export function MissionControlPanel({
     setShowEvidenceLossDialog,
     governanceBusy,
     governanceFeedback,
-    adminRoster,
-    selectedAdmin,
-    setSelectedAdmin,
     unlockReason,
     setUnlockReason,
     evidenceLossReason,
@@ -126,6 +127,8 @@ export function MissionControlPanel({
     startMission,
     pauseOrResume,
     confirmFinish,
+    lostHistoryMissionId,
+    setLostHistoryOpen,
     historyRetry,
     retryHistoryFetch,
     finishBusy,
@@ -142,10 +145,11 @@ export function MissionControlPanel({
     confirmUnlock,
   } = useMissionControlViewModel()
 
+  const openLostHistory = hasAdminAccess() ? () => setLostHistoryOpen(true) : undefined
   const newDayPause = useMissionStore(s => s.newDayPause)
   const choosingDay = !!newDayPause && currentMission?.pause_event_id === newDayPause
   const cancelDay = () => useMissionStore.setState({ newDayPause: null })
-  const decisionOpen = choosingDay || showFinishDialog || showFinalizeDialog || showUnlockDialog || showCleanupDialog || showEvidenceLossDialog || governanceBusy
+  const decisionOpen = choosingDay || showFinishDialog || showFinalizeDialog || showUnlockDialog || showCleanupDialog || showEvidenceLossDialog || lostHistoryMissionId !== null || governanceBusy
   useLayoutEffect(() => { onActionErrorChange?.(actionError) }, [actionError, onActionErrorChange])
   useLayoutEffect(() => { onDecisionOpenChange?.(decisionOpen) }, [decisionOpen, onDecisionOpenChange])
 
@@ -406,8 +410,8 @@ export function MissionControlPanel({
             </div>
           ) : null}
           {actionError !== null && !showFinishDialog && !showFinalizeDialog &&
-            !showUnlockDialog && !showCleanupDialog && !showEvidenceLossDialog
-            ? <MissionActionError historyRetry={historyRetry} message={actionError} onRetryHistory={retryHistoryFetch} />
+            !showUnlockDialog && !showCleanupDialog && !showEvidenceLossDialog && lostHistoryMissionId === null
+            ? <MissionActionError historyRetry={historyRetry} message={actionError} onLostHistory={openLostHistory} onRetryHistory={retryHistoryFetch} />
             : null}
           {duplicateWarning !== null ? (
             <p className="sar-inline-alert p-2 text-xs text-amber-300">{duplicateWarning}</p>
@@ -643,6 +647,7 @@ export function MissionControlPanel({
                 </p>
               ) : null}
             </div>
+            {governanceMission.lost_history === undefined ? null : <LostHistoryWarning lostHistory={governanceMission.lost_history} />}
           </div>
           </FinishedMissionFold>
         ) : null}
@@ -724,16 +729,9 @@ export function MissionControlPanel({
         <Suspense fallback={<p role="status">Loading unlock controls…</p>}>
           <MissionUnlockDialog
             actionError={actionError}
-            adminRoster={adminRoster}
             governanceBusy={governanceBusy}
             onCancel={() => setShowUnlockDialog(false)}
             onConfirm={() => void confirmUnlock()}
-            onOpenAdminRosterSettings={openAdminRosterSettings}
-            onRetryRoster={retryAdminRoster}
-            rosterError={rosterError}
-            rosterStatus={rosterStatus}
-            selectedAdmin={selectedAdmin}
-            setSelectedAdmin={setSelectedAdmin}
             setUnlockReason={setUnlockReason}
             unlockReason={unlockReason}
           />
@@ -744,23 +742,30 @@ export function MissionControlPanel({
         <Suspense fallback={<p role="status">Loading evidence controls…</p>}>
           <MissionEvidenceLossDialog
             actionError={actionError}
-            adminRoster={adminRoster}
-            rosterStatus={rosterStatus}
-            onOpenAdminRosterSettings={openAdminRosterSettings}
-            rosterError={rosterError}
-            onRetryRoster={retryAdminRoster}
+            adminReadiness={adminReadiness}
+            onOpenAdminSettings={openAdminSettings}
+            onRecheckAdmins={recheckAdmins}
             evidenceLossReason={evidenceLossReason}
             governanceBusy={governanceBusy}
             onCancel={() => setShowEvidenceLossDialog(false)}
             onConfirm={() => void confirmEvidenceLossAcknowledgement()}
-            selectedAdmin={selectedAdmin}
             setEvidenceLossReason={setEvidenceLossReason}
-            setSelectedAdmin={setSelectedAdmin}
           />
         </Suspense>
       ) : null}
 
-      {showFinishDialog ? (
+      {lostHistoryMissionId !== null ? (
+        <LazyScreenBoundary screen="Lost history sign-off">
+          <MissionLostHistoryDialog
+            key={lostHistoryMissionId}
+            missionId={lostHistoryMissionId}
+            onCancel={() => setLostHistoryOpen(false)}
+            onSigned={(signOff, approvalId) => void confirmFinish(signOff, approvalId)}
+          />
+        </LazyScreenBoundary>
+      ) : null}
+
+      {showFinishDialog && lostHistoryMissionId === null ? (
         <InlineDecisionDialog
           describedBy={MISSION_FINISH_DESCRIPTION_ID}
           className="mt-4 border border-rose-500/30 bg-rose-950/50 p-4 shadow-xl"
@@ -782,7 +787,7 @@ export function MissionControlPanel({
             This stops the mission clock and returns to the start screen. Everything recorded stays saved.
           </p>
           <OpenOutingFinishOffer />
-          {actionError !== null ? <MissionActionError historyRetry={historyRetry} message={actionError} onRetryHistory={retryHistoryFetch} /> : null}
+          {actionError !== null ? <MissionActionError historyRetry={historyRetry} message={actionError} onLostHistory={openLostHistory} onRetryHistory={retryHistoryFetch} /> : null}
           {finishBusy ? (
             <p className="mt-3 text-[13px] font-semibold text-amber-300" role="status">
               Saving the end of the mission. This can’t be cancelled now.
@@ -822,8 +827,10 @@ function MissionActionError(props: {
   readonly message: string
   readonly historyRetry?: HistoryRetryState | null
   readonly onRetryHistory?: () => Promise<void>
+  /** The exceptional way out when that history is gone for good [DON-220]. */
+  readonly onLostHistory?: (() => void) | undefined
 }) {
-  const { message, historyRetry, onRetryHistory } = props
+  const { message, historyRetry, onRetryHistory, onLostHistory } = props
   return (
     <div
       className="mt-3 border border-rose-400/30 bg-rose-400/10 p-2 text-xs font-semibold text-rose-300"
@@ -840,6 +847,17 @@ function MissionActionError(props: {
           type="button"
         >
           {historyRetry.busy ? 'Trying again…' : 'Try again'}
+        </button>
+      ) : null}
+      {historyRetry !== null && historyRetry !== undefined && onLostHistory !== undefined ? (
+        <button
+          className="ml-3 text-[12px] font-normal text-stone-200 underline disabled:opacity-40"
+          data-testid="mission-history-gone"
+          disabled={historyRetry.busy}
+          onClick={onLostHistory}
+          type="button"
+        >
+          Is it gone for good?
         </button>
       ) : null}
       {historyRetry?.note !== null && historyRetry?.note !== undefined ? (

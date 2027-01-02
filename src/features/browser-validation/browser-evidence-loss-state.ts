@@ -38,6 +38,7 @@ export function recordBrowserEvidenceLoss(
 export function acknowledgeBrowserEvidenceLoss(
   current: BrowserEvidenceLossByMission,
   input: AcknowledgeIngestEvidenceLossInput,
+  adminName: string,
   acknowledgedAt: string,
 ): BrowserEvidenceLossByMission {
   const evidenceLoss = current[input.mission_id]
@@ -50,7 +51,7 @@ export function acknowledgeBrowserEvidenceLoss(
       ...evidenceLoss,
       acknowledgement: {
         generation: evidenceLoss.generation,
-        adminName: input.admin_name,
+        adminName,
         reason: input.reason,
         acknowledgedAt,
       },

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { openExternalPath, openReviewedMarkerAttachment } from '../infrastructure/file-launcher/tauri-file-launcher'
+import { LostHistoryWarning } from './lost-history-warning'
 import { ReviewFailureNotice } from './review-failure-notice'
 import { WorkspaceOverlay, WorkspaceHeader } from './workspace-overlay'
 import { useWorkspaceBlockerCount } from '../lib/modal-workspace-registry'
@@ -462,6 +463,7 @@ export function MissionReviewWorkspace() {
               />
             </div>
 
+            {snapshot?.lostHistory === undefined ? null : <LostHistoryWarning lostHistory={snapshot.lostHistory} />}
             <div className="min-h-0 flex-1 overflow-y-auto pt-5" data-testid="mission-review-workspace">
               {(loading || refreshing) && snapshot === null ? <EmptyState message="Loading mission review…" /> : null}
               {error !== null && snapshot === null ? <EmptyState message={error} testId="mission-review-error" /> : null}
@@ -517,7 +519,7 @@ export function MissionReviewWorkspace() {
                       </div>
                     </section>
                   ) : null}
-                  {activeTab === 'mission-details' && reviewSource === 'live' && correctionAuthorizationActive
+                  {activeTab === 'mission-details' && reviewSource === 'live' && snapshot.mission.status === 'finished'
                     && !archiveReadOnlyBoundaryActive ? (
                     <Suspense fallback={<p role="status">Loading breadcrumb corrections…</p>}>
                       <ReviewBreadcrumbRemovals

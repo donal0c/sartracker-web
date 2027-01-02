@@ -157,6 +157,7 @@ describe('mission-review read query [DON-251]', () => {
           return statement
         }
         return {
+          get: (...parameters: readonly unknown[]) => statement.get(...parameters),
           all: (...parameters: readonly unknown[]) => {
             const rows = statement.all(...parameters)
             writer.prepare(`

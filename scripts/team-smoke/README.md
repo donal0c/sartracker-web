@@ -41,6 +41,9 @@ node scripts/team-smoke/run.mjs \
   they stay off the map, then puts them back and checks that the live line follows
   the recorded bends again. It compares a fingerprint of every
   stored position before and after.
+- `breadcrumb-closed-edit` removes and puts back breadcrumbs on a small synthetic
+  search: with no approval while it runs, and with two admins for each change once
+  it is finished and again after it is archived, cleared and restored (DON-220).
 - `don-338-whole-trail` (one device, 25,000 fixes) and `don-338-many-devices`
   (34 devices, one with 14,400 fixes) seed a synthetic field-shape mission
   through the production store (`build/seed-mission-store-lib.js` presets

@@ -8,6 +8,7 @@ import { createBreadcrumbAccumulator } from '../../src/features/tracking/breadcr
 import { persistHistoryChunkGroups } from '../../src/features/tracking/persist-history-chunk-groups'
 import { splitHistoryChunk } from '../../src/features/tracking/split-history-chunk'
 import type { TrackingHistoryChunkPersistenceInput } from '../../src/features/tracking/polling-manager'
+import { withTwoAdmins, withoutAdmins } from './helpers/two-admin-approval'
 
 const require = createRequire(import.meta.url)
 type StorageOperation = { readonly id: string; readonly type: 'backup'; readonly requestedAtMs: number }
@@ -68,7 +69,7 @@ type StartBreadcrumbQuerySession = (input: {
   readonly perDeviceLimit: number
   readonly signal?: AbortSignal
 }) => Promise<BreadcrumbQuerySession>
-const { createElectronMissionStore, CURRENT_SCHEMA_VERSION } = require('../../electron/mission-store.cjs') as {
+const { createElectronMissionStore: openMissionStore, CURRENT_SCHEMA_VERSION } = require('../../electron/mission-store.cjs') as {
   readonly CURRENT_SCHEMA_VERSION: number
   readonly createElectronMissionStore: (options: {
     readonly userDataPath: string
@@ -118,6 +119,9 @@ const { createElectronMissionStore, CURRENT_SCHEMA_VERSION } = require('../../el
     }>
   }) => ElectronMissionStore
 }
+
+/** Every later call is one that two synthetic admins approved; who may change a closed search is tested elsewhere [DON-220]. */
+const createElectronMissionStore: typeof openMissionStore = (options) => withTwoAdmins(openMissionStore(options))
 const Database = require('better-sqlite3')
 
 type HelicopterRow = {
@@ -417,7 +421,6 @@ type ElectronMissionStore = {
   }>
   readonly acknowledgeIngestEvidenceLoss: (input: {
     readonly mission_id: string
-    readonly admin_name: string
     readonly reason: string
   }) => Promise<{
     readonly state: 'healthy' | 'degraded' | 'critical'
@@ -2678,7 +2681,6 @@ describe('electron mission store', () => {
     await expect(store.finalizeMission(mission.id)).rejects.toThrow(/evidence health/iu)
     await expect(store.acknowledgeIngestEvidenceLoss({
       mission_id: mission.id,
-      admin_name: 'Duty Admin',
       reason: 'Runtime failed during the 22:14 tracking poll; incident log retained.',
     })).resolves.toMatchObject({
       state: 'critical',
@@ -2739,7 +2741,6 @@ describe('electron mission store', () => {
     await store.finishMission(mission.id)
     await store.acknowledgeIngestEvidenceLoss({
       mission_id: mission.id,
-      admin_name: 'Duty Admin',
       reason: 'Legacy audit fallback remains fail-closed and exact.',
     })
     store.close()
@@ -2761,10 +2762,8 @@ describe('electron mission store', () => {
     })
   })
 
-  it('records denied evidence-loss acknowledgement and keeps finalization blocked [DON-276]', async () => {
-    store = await createStore({
-      readAdminRoster: async () => ['Duty Admin'],
-    })
+  it('refuses an evidence-loss acknowledgement nobody signed, whatever name it carries [DON-276] [DON-220]', async () => {
+    store = await createStore()
     const mission = await store.createMission({ name: 'Denied Evidence Gap' })
     await store.recordIngestEvidenceLoss({
       mission_id: mission.id,
@@ -2772,15 +2771,11 @@ describe('electron mission store', () => {
     })
     await store.finishMission(mission.id)
 
-    await expect(store.acknowledgeIngestEvidenceLoss({
-      mission_id: mission.id,
-      admin_name: 'Unknown Operator',
-      reason: 'Attempted closure.',
-    })).rejects.toThrow(/not authorized/iu)
+    const named = { mission_id: mission.id, admin_name: 'Duty Admin', reason: 'Attempted closure.' }
+    await expect(withoutAdmins(store).acknowledgeIngestEvidenceLoss(named)).rejects.toThrow(/admin must sign/iu)
     await expect(store.finalizeMission(mission.id)).rejects.toThrow(/evidence health/iu)
-    expect((await store.listMissionEvents(mission.id)).map((event) => event.event_type)).toContain(
-      'mission_evidence_loss_acknowledgement_denied',
-    )
+    expect((await store.listMissionEvents(mission.id)).map((event) => event.event_type))
+      .not.toContain('mission_evidence_loss_acknowledged')
   })
 
   it('invalidates acknowledgement when a later evidence-loss occurrence is recorded [DON-276]', async () => {
@@ -2795,7 +2790,6 @@ describe('electron mission store', () => {
     await store.finishMission(mission.id)
     await store.acknowledgeIngestEvidenceLoss({
       mission_id: mission.id,
-      admin_name: 'Duty Admin',
       reason: 'First runtime loss reviewed.',
     })
 
@@ -3778,9 +3772,9 @@ describe('electron mission store', () => {
       store = await createStore()
       const mission = await store.createMission({ name: 'Layer Finished Mission' })
       await store.finishMission(mission.id)
-      await expect(store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [
+      await expect(withoutAdmins(store).patchLayerCatalogMetadata({ missionId: mission.id, patches: [
         patch('layer:drawings:search-area', 'group:map-tools', 'layer', false),
-      ] })).rejects.toThrow()
+      ] })).rejects.toThrow(/two admins/u)
     })
   })
 
@@ -4470,10 +4464,10 @@ describe('electron mission store', () => {
 
     await store.finishMission(mission.id)
 
-    await expect(store.deleteMarker(marker.id)).rejects.toThrow(/finished mission/)
-    await expect(store.deleteDrawing(drawing.id)).rejects.toThrow(/finished mission/)
-    await expect(store.deleteHelicopter(helicopter.id, helicopter)).rejects.toThrow(/finished mission/)
-    await expect(store.deleteGpxImport(gpx.id, SAMPLE_GPX.source_path, 1)).rejects.toThrow(/finished mission/)
+    await expect(withoutAdmins(store).deleteMarker(marker.id)).rejects.toThrow(/finished mission/)
+    await expect(withoutAdmins(store).deleteDrawing(drawing.id)).rejects.toThrow(/finished mission/)
+    await expect(withoutAdmins(store).deleteHelicopter(helicopter.id, helicopter)).rejects.toThrow(/finished mission/)
+    await expect(withoutAdmins(store).deleteGpxImport(gpx.id, SAMPLE_GPX.source_path, 1)).rejects.toThrow(/finished mission/)
 
     // The locked records must survive the refused deletes.
     await expect(store.listMarkers(mission.id)).resolves.toHaveLength(1)
@@ -4984,37 +4978,31 @@ describe('electron mission store', () => {
     await expect(store.getMission(mission.id)).resolves.toMatchObject({ status: 'finished' })
   })
 
-  it('rejects a stale evidence-loss acknowledgement after finalization wins the async race [DON-278]', async () => {
-    let releaseRoster = () => undefined
-    let signalRosterRead = () => undefined
-    const rosterRead = new Promise<void>((resolve) => { signalRosterRead = resolve })
-    const roster = new Promise<readonly string[]>((resolve) => {
-      releaseRoster = () => resolve([])
-    })
-    store = await createStore({
-      readAdminRoster: async () => {
-        signalRosterRead()
-        return roster
-      },
-    })
+  it('never records an evidence-loss acknowledgement after finalization [DON-278]', async () => {
+    store = await createStore()
     const mission = await store.createMission({ name: 'Acknowledgement Finalize Race' })
+    await store.recordIngestEvidenceLoss({ mission_id: mission.id, reason: 'renderer_pending_evidence_lost' })
     await store.finishMission(mission.id)
+    await store.acknowledgeIngestEvidenceLoss({ mission_id: mission.id, reason: 'Reviewed before the archive.' })
 
-    const acknowledgement = store.acknowledgeIngestEvidenceLoss({
-      mission_id: mission.id,
-      admin_name: 'Stale Admin',
-      reason: 'Must not write after the archive snapshot.',
-    })
-    await rosterRead
-    await expect(store.finalizeMission(mission.id)).resolves.toMatchObject({
-      mission: { status: 'finalized' },
-    })
-    releaseRoster()
-
-    await expect(acknowledgement).rejects.toThrow(/unavailable after finalization/iu)
-    const eventTypes = (await store.listMissionEvents(mission.id)).map((event) => event.event_type)
-    expect(eventTypes).not.toContain('mission_evidence_loss_acknowledgement_denied')
-    expect(eventTypes).not.toContain('mission_evidence_loss_acknowledged')
+    const finalization = store.finalizeMission(mission.id)
+    const late = store.acknowledgeIngestEvidenceLoss({ mission_id: mission.id, reason: 'Must not write after the archive snapshot.' })
+      .then(() => 'saved', (error: Error) => error.message)
+    await expect(finalization).resolves.toMatchObject({ mission: { status: 'finalized' } })
+    const lateResult = await late
+    await expect(store.acknowledgeIngestEvidenceLoss({ mission_id: mission.id, reason: 'Later still.' }))
+      .rejects.toThrow(/only after the mission is finished/iu)
+    const database = new Database(path.join(userDataPath!, 'mission-store.sqlite'), { readonly: true })
+    try {
+      const order = database.prepare(`SELECT event_type FROM mission_events WHERE mission_id = ? ORDER BY rowid`).all(mission.id)
+        .map((row) => (row as { event_type: string }).event_type)
+      expect(order.lastIndexOf('mission_evidence_loss_acknowledged')).toBeLessThan(order.indexOf('mission_finalized'))
+      // Either it was in time and is in the record, or it said it was not.
+      expect(order.filter((type) => type === 'mission_evidence_loss_acknowledged')).toHaveLength(lateResult === 'saved' ? 2 : 1)
+      if (lateResult !== 'saved') expect(lateResult).toMatch(/unavailable after finalization|only after the mission is finished/iu)
+    } finally {
+      database.close()
+    }
   })
 
   it('serializes concurrent finalize requests so a mission finalizes once with one archive [DON-232]', async () => {
@@ -5179,55 +5167,18 @@ describe('electron mission store', () => {
     }
   })
 
-  it('rejects a stale admin unlock after another unlock and re-finalization [DON-278]', async () => {
-    let releaseFirstRoster = () => undefined
-    let releaseSecondRoster = () => undefined
-    let rosterReads = 0
-    let signalBothReads = () => undefined
-    const bothReads = new Promise<void>((resolve) => { signalBothReads = resolve })
-    const firstRoster = new Promise<readonly string[]>((resolve) => {
-      releaseFirstRoster = () => resolve(['Duty Admin'])
-    })
-    const secondRoster = new Promise<readonly string[]>((resolve) => {
-      releaseSecondRoster = () => resolve(['Duty Admin'])
-    })
-    store = await createStore({
-      readAdminRoster: async () => {
-        rosterReads += 1
-        if (rosterReads === 2) signalBothReads()
-        return rosterReads === 1 ? firstRoster : secondRoster
-      },
-    })
+  it('lets only one of two simultaneous unlocks reopen the mission [DON-278]', async () => {
+    store = await createStore()
     const mission = await store.createMission({ name: 'Concurrent Unlock Mission' })
     await store.finishMission(mission.id)
     await store.finalizeMission(mission.id)
 
-    const unlocks = [
-      store.unlockFinalizedMission({
-        mission_id: mission.id,
-        admin_name: 'Duty Admin',
-        reason: 'First correction request.',
-      }),
-      store.unlockFinalizedMission({
-        mission_id: mission.id,
-        admin_name: 'Duty Admin',
-        reason: 'Second correction request.',
-      }),
-    ]
-    await bothReads
-    releaseFirstRoster()
-    await expect(unlocks[0]).resolves.toMatchObject({ status: 'finished' })
-    await expect(store.finalizeMission(mission.id)).resolves.toMatchObject({
-      mission: { status: 'finalized' },
-    })
-    releaseSecondRoster()
-
-    await expect(unlocks[1]).rejects.toThrow(/finalization changed|only finalized/iu)
-    const unlockEvents = (await store.listMissionEvents(mission.id)).filter(
-      (event) => event.event_type === 'mission_unlocked',
-    )
+    const unlocks = await Promise.allSettled(['First correction request.', 'Second correction request.'].map((reason) =>
+      store!.unlockFinalizedMission({ mission_id: mission.id, admin_name: 'Duty Admin', reason })))
+    expect(unlocks.map(({ status }) => status).toSorted()).toEqual(['fulfilled', 'rejected'])
+    expect(String(unlocks.find((unlock) => unlock.status === 'rejected')?.reason)).toMatch(/finalization changed|only finalized/iu)
+    const unlockEvents = (await store.listMissionEvents(mission.id)).filter((event) => event.event_type === 'mission_unlocked')
     expect(unlockEvents).toHaveLength(1)
-    await expect(store.getMission(mission.id)).resolves.toMatchObject({ status: 'finalized' })
   })
 
   it('createMissionArchive builds an archive for a finished mission (DON-162 / DON-34)', async () => {

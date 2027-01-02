@@ -369,17 +369,17 @@ describe('Electron main startup', () => {
     const sender = electronMock.BrowserWindow.mock.results[0]?.value.webContents
     expect(handler).toBeTypeOf('function')
 
-    expect(() => handler({ sender, senderFrame: { url: 'http://localhost:5173/' } }, {
+    await expect(handler({ sender, senderFrame: { url: 'http://localhost:5173/' } }, {
       name: 'Bounded direct IPC mission',
       notes: 'x'.repeat(64 * 1024 * 1024),
-    })).toThrow(/notes|invalid|bound/iu)
-    expect(() => handler({ sender, senderFrame: { url: 'http://localhost:5173/' } }, {
+    })).rejects.toThrow(/notes|invalid|bound/iu)
+    await expect(handler({ sender, senderFrame: { url: 'http://localhost:5173/' } }, {
       name: 'Bounded direct IPC mission', first_day: 'é'.repeat(121),
-    })).toThrow(/search day/iu)
+    })).rejects.toThrow(/search day/iu)
     for (const fields of [{ notes: 'hidden\u0000control' }, { start_time: '2026-09-09\u0000' }]) {
-      expect(() => handler({ sender, senderFrame: { url: 'http://localhost:5173/' } }, {
+      await expect(handler({ sender, senderFrame: { url: 'http://localhost:5173/' } }, {
         name: 'Control check', ...fields,
-      })).toThrow(/notes|start time|invalid/iu)
+      })).rejects.toThrow(/notes|start time|invalid/iu)
     }
   })
 
@@ -2907,6 +2907,81 @@ describe('Electron main startup', () => {
     })).rejects.toThrow(/redirected to a different address/iu)
     expect(fetch).toHaveBeenCalledOnce()
     expect(fetch.mock.calls[0]![1]).toMatchObject({ redirect: 'manual' })
+  })
+
+  it('tells admin sign-off about every request that was not answered, whoever gave up [DON-220]', async () => {
+    const authority = require('../../electron/admin-authority.cjs')
+    const noteTrackingReply = vi.fn()
+    vi.spyOn(authority, 'createAdminAuthority').mockReturnValue({ noteTrackingReply, noteSettingsSaved: vi.fn(), revokeAll: vi.fn() })
+    const handler = await loadConfiguredTraccarProxy()
+    const url = 'https://traccar.example.test/api/positions'
+    const event = { ...createPackagedSenderEvent(), sender: new EventEmitter() }
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('', { status: 401 }))
+    const send = (extra: object = {}) => handler(event, { url, method: 'GET', headers: {}, timeoutMs: null, ...extra })
+    await vi.waitFor(async () => {
+      await send()
+      expect(noteTrackingReply).toHaveBeenCalledWith(url, 401)
+    })
+    noteTrackingReply.mockClear()
+
+    fetch.mockRejectedValue(new TypeError('fetch failed'))
+    await expect(send()).rejects.toThrow(/fetch failed/u)
+    expect(noteTrackingReply.mock.calls).toEqual([[url, 0]])
+
+    fetch.mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+      init!.signal!.addEventListener('abort', () => reject(new Error('aborted')))
+    }))
+    await expect(send({ timeoutMs: 20 })).rejects.toThrow(/timed out/u)
+    expect(noteTrackingReply.mock.calls).toEqual([[url, 0], [url, 0]])
+
+    const requestId = '00000000-0000-4000-8000-000000000002'
+    const calls = fetch.mock.calls.length
+    const withdrawn = send({ requestId })
+    const refused = expect(withdrawn).rejects.toThrow()
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBe(calls + 1))
+    await handler.cancel(event, requestId)
+    await refused
+    // The window's own timeout arrives as a cancellation, so this is no answer either.
+    expect(noteTrackingReply.mock.calls).toEqual([[url, 0], [url, 0], [url, 0]])
+  })
+
+  it('hands admin sign-off a 200 only once its whole text is read, and its failure otherwise [DON-220]', async () => {
+    const authority = require('../../electron/admin-authority.cjs')
+    const noteTrackingReply = vi.fn()
+    vi.spyOn(authority, 'createAdminAuthority').mockReturnValue({ noteTrackingReply, noteSettingsSaved: vi.fn(), revokeAll: vi.fn() })
+    const handler = await loadConfiguredTraccarProxy()
+    const url = 'https://traccar.example.test/api/positions'
+    const event = { ...createPackagedSenderEvent(), sender: new EventEmitter() }
+    const fetch = vi.spyOn(globalThis, 'fetch')
+    /** A reply that starts well, and then ends as told. */
+    const starts = (next: (controller: ReadableStreamDefaultController<Uint8Array>) => void, init?: ResponseInit) =>
+      fetch.mockImplementation(async (_url, options) => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('[{"id":1'))
+          options!.signal!.addEventListener('abort', () => controller.error(new Error('aborted')))
+          next(controller)
+        },
+      }), init))
+    const calls = async (extra: object = {}) => {
+      noteTrackingReply.mockClear()
+      await handler(event, { url, method: 'GET', headers: {}, timeoutMs: null, ...extra }).catch(() => undefined)
+      return noteTrackingReply.mock.calls.map(([, ...rest]) => rest)
+    }
+    starts((controller) => { controller.enqueue(new TextEncoder().encode('}]')); controller.close() })
+    await vi.waitFor(async () => expect(await calls()).toEqual([[200], [200, '[{"id":1}]']]))
+    // Whatever arrived is handed over as it is. Admin sign-off judges it.
+    starts((controller) => controller.close())
+    expect(await calls()).toEqual([[200], [200, '[{"id":1']])
+    starts((controller) => controller.error(new Error('connection lost')))
+    expect(await calls()).toEqual([[200], [0]])
+    starts(() => undefined)
+    expect(await calls({ timeoutMs: 20 })).toEqual([[200], [0]])
+    starts(() => undefined, { headers: { 'content-length': String(1024 ** 3) } })
+    expect(await calls()).toEqual([[200], [0]])
+
+    const requestId = '00000000-0000-4000-8000-000000000003'
+    starts(() => { setTimeout(() => void handler.cancel(event, requestId), 5) })
+    expect(await calls({ requestId })).toEqual([[200], [0]])
   })
 
   it('stops reading an unsized Traccar reply as soon as it passes the size limit [DON-338]', async () => {

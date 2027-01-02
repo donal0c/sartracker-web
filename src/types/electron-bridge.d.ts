@@ -98,6 +98,7 @@ export type SarTrackerElectronBridge = {
   readonly settingsAccess?: (
     input: import('../features/settings/settings-access-types').SettingsAccessAction,
   ) => Promise<import('../features/settings/settings-access-types').SettingsAccessReply>
+  readonly adminAccess?: import('../features/admin-sign-off/admin-access-types').AdminAccessPort
   readonly saveAppSettings: (input: AppSettingsDraft) => Promise<AppSettings>
   readonly testTrackingConnection?: (input: AppSettingsDraft) => Promise<{
     readonly ok: boolean

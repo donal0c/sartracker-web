@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { approveAs, approveAsBoth, setUpTwoAdmins } from './helpers/admin-approval'
 import { openMissionPanel, openWorkspacePanel, pressPauseResume } from './helpers/workspace-panels'
 
 const SYNTHETIC_ARCHIVE_PASSPHRASE = 'Synthetic!Archive123'
@@ -216,14 +217,6 @@ test.describe('M5 mission control workflows', () => {
   })
 
   test('archives a known evidence gap only after permanent admin acknowledgement [DON-276]', async ({ page }) => {
-    await page.evaluate(() => {
-      window.localStorage.setItem(
-        'sartracker:browser-settings',
-        JSON.stringify({ missionDefaults: { adminRoster: ['Ops Lead'] } }),
-      )
-    })
-    await page.reload()
-
     await openMissionPanel(page)
     await page.getByTestId('mission-name-input').fill('Known Evidence Gap')
     await page.getByTestId('mission-start-btn').click()
@@ -247,6 +240,7 @@ test.describe('M5 mission control workflows', () => {
       'rejected-position evidence may have been lost when the app closed unexpectedly',
     )
 
+    await setUpTwoAdmins(page)
     await openMissionPanel(page)
     await page.getByTestId('mission-finalize-btn').click()
     await submitSyntheticArchiveCustody(page)
@@ -254,11 +248,21 @@ test.describe('M5 mission control workflows', () => {
     const evidenceDialog = page.getByTestId('mission-evidence-loss-dialog')
     await expect(evidenceDialog).toBeVisible()
     await expect(evidenceDialog).toContainText('never permits Complete or 100%')
-    await page.getByTestId('mission-evidence-loss-admin').selectOption('Ops Lead')
     await page.getByTestId('mission-evidence-loss-reason').fill(
       'Runtime failure recorded in the incident log at 22:14.',
     )
     await page.getByTestId('mission-evidence-loss-confirm').click()
+
+    // One admin's own passphrase, never a name alone.
+    const signOff = page.getByTestId('admin-approval')
+    await expect(signOff).toContainText('One admin must sign this off')
+    await approveAs(page, 'Ops Lead', 'not the right words')
+    await expect(page.getByTestId('admin-approval-message')).toContainText('not correct')
+    await page.getByTestId('admin-approval-cancel').click()
+    await expect(evidenceDialog).toContainText('No admin signed it off')
+    await page.getByTestId('mission-evidence-loss-confirm').click()
+    await approveAs(page, 'Ops Lead')
+    await expect(signOff).toHaveCount(0)
 
     await expect(evidenceDialog).toBeHidden()
     await openWorkspacePanel(page, 'tracking')
@@ -286,7 +290,7 @@ test.describe('M5 mission control workflows', () => {
     expect(retained.eventTypes).toContain('mission_evidence_loss_acknowledged')
   })
 
-  test('routes an empty Admin Roster through Settings and back to evidence-loss acknowledgement [DON-281]', async ({ page }) => {
+  test('leads from no admins through Settings and back to evidence-loss acknowledgement [DON-281]', async ({ page }) => {
     await openMissionPanel(page)
     await page.getByTestId('mission-name-input').fill('Empty Roster Gap')
     await page.getByTestId('mission-start-btn').click()
@@ -312,35 +316,34 @@ test.describe('M5 mission control workflows', () => {
 
     const evidenceDialog = page.getByTestId('mission-evidence-loss-dialog')
     await expect(evidenceDialog).toBeVisible()
-    const emptyNotice = evidenceDialog.getByTestId('admin-roster-empty-notice')
-    await expect(emptyNotice).toContainText('No Admin Roster members are configured')
+    const emptyNotice = evidenceDialog.getByTestId('admin-not-set-up')
+    await expect(emptyNotice).toContainText('No admin is set up on this computer')
     await expect(page.getByTestId('mission-evidence-loss-confirm')).toBeDisabled()
     const reason = 'Renderer crash recorded in the incident log at 22:14.'
     await page.getByTestId('mission-evidence-loss-reason').fill(reason)
 
     // Leaving Settings without saving returns to the same unresolved acknowledgement.
-    await emptyNotice.getByTestId('admin-roster-open-settings').click()
+    await emptyNotice.getByTestId('admin-not-set-up-action').click()
     await expect(evidenceDialog).toBeHidden()
-    const rosterField = page.getByTestId('settings-admin-roster')
-    await expect(rosterField).toBeFocused()
+    await expect(page.getByTestId('settings-section-mission-defaults')).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByTestId('admin-sign-off')).toBeInViewport()
     await page.getByTestId('workspace-close-btn').click()
     await expect(evidenceDialog).toBeVisible()
-    await expect(evidenceDialog.getByTestId('admin-roster-empty-notice')).toBeVisible()
+    await expect(evidenceDialog.getByTestId('admin-not-set-up')).toBeVisible()
     await expect(page.getByTestId('mission-evidence-loss-reason')).toHaveValue(reason)
     await expect(page.getByTestId('mission-evidence-loss-confirm')).toBeDisabled()
 
-    // Saving an admin returns with the refreshed roster and the draft intact.
-    await evidenceDialog.getByTestId('admin-roster-open-settings').click()
-    await expect(rosterField).toBeFocused()
-    await rosterField.fill('Ops Lead')
-    await page.getByTestId('settings-save').click()
+    // Once an admin is set up, closing Settings returns with the draft intact.
+    await evidenceDialog.getByTestId('admin-not-set-up-action').click()
+    await setUpTwoAdmins(page)
+    await page.getByTestId('workspace-close-btn').click()
     await expect(page.getByTestId('settings-workspace')).toBeHidden()
     await expect(evidenceDialog).toBeVisible()
-    await expect(evidenceDialog.getByTestId('admin-roster-empty-notice')).toHaveCount(0)
-    await expect(page.getByTestId('mission-evidence-loss-admin')).toHaveValue('Ops Lead')
+    await expect(evidenceDialog.getByTestId('admin-not-set-up')).toHaveCount(0)
     await expect(page.getByTestId('mission-evidence-loss-reason')).toHaveValue(reason)
     await expect(evidenceDialog).toContainText('never permits Complete or 100%')
     await page.getByTestId('mission-evidence-loss-confirm').click()
+    await approveAs(page, 'Ops Lead')
 
     await expect(evidenceDialog).toBeHidden()
     await openWorkspacePanel(page, 'tracking')
@@ -364,19 +367,8 @@ test.describe('M5 mission control workflows', () => {
     expect(retained.eventTypes).toContain('mission_evidence_loss_acknowledged')
   })
 
-  test('unlocks a finalized mission through the configured admin roster', async ({ page }) => {
-    await page.evaluate(() => {
-      window.localStorage.setItem(
-        'sartracker:browser-settings',
-        JSON.stringify({
-          missionDefaults: {
-            adminRoster: ['Ops Lead'],
-          },
-        }),
-      )
-    })
-    await page.reload()
-
+  test('unlocks a finalized mission only after two admins approve', async ({ page }) => {
+    await setUpTwoAdmins(page)
     await openMissionPanel(page)
     await page.getByTestId('mission-name-input').fill('Unlock Flow')
     await page.getByTestId('mission-start-btn').click()
@@ -388,12 +380,17 @@ test.describe('M5 mission control workflows', () => {
     await openMissionPanel(page)
     await page.getByTestId('mission-unlock-btn').click()
     await expect(page.getByTestId('mission-unlock-dialog')).toBeVisible()
-    await page.getByTestId('mission-unlock-admin').selectOption('Ops Lead')
     await page.getByTestId('mission-unlock-reason').fill('Need to add follow-up notes')
     await page.getByTestId('mission-unlock-confirm').click()
+    await expect(page.getByTestId('admin-approval-change')).toContainText('Need to add follow-up notes')
+    await page.getByTestId('admin-approval-cancel').click()
+    await expect(page.getByTestId('mission-unlock-dialog')).toContainText('Two admins did not approve it')
+    await expect(page.getByTestId('mission-unlock-reason')).toHaveValue('Need to add follow-up notes')
+    await page.getByTestId('mission-unlock-confirm').click()
+    await approveAsBoth(page)
 
     await expect(page.getByTestId('mission-governance-card')).toContainText('finished')
-    await expect(page.getByText(/Mission unlocked by Ops Lead/)).toBeVisible()
+    await expect(page.getByText(/Each change still needs two admins/)).toBeVisible()
   })
 
   test('finishes a paused mission without letting active search time advance', async ({ page }) => {

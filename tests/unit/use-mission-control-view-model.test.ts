@@ -3,7 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { DEFAULT_APP_SETTINGS } from '../../src/features/settings/settings-types'
+import type { AdminAccessPort, AdminAccessReply } from '../../src/features/admin-sign-off/admin-access-types'
+import { setBrowserAdminAccess } from '../../src/features/admin-sign-off/admin-approval'
 import type { Mission } from '../../src/infrastructure/mission-store/tauri-mission-store'
 import { useFocusModeStore } from '../../src/features/focus-mode/focus-mode-store'
 import { useMissionStore } from '../../src/features/mission/mission-store'
@@ -15,8 +16,8 @@ import { useSettingsWorkspaceStore } from '../../src/features/settings/settings-
 import { useIngestHealthStore } from '../../src/features/tracking/ingest-health-store'
 import { markTrackingStopped, useTrackingStore } from '../../src/features/tracking/tracking-store'
 
+const adminStatus = vi.fn<AdminAccessPort>()
 const mocks = vi.hoisted(() => ({
-  loadAppSettings: vi.fn(),
   getAppRuntimeController: vi.fn(),
 }))
 
@@ -25,10 +26,6 @@ const ARCHIVE_CUSTODY = {
   passphrase: 'Archive-Custody-2026',
   recoveryCode: '0123-4567-89AB-CDEF',
 } as const
-
-vi.mock('../../src/infrastructure/settings-store/tauri-settings-store', () => ({
-  loadAppSettings: mocks.loadAppSettings,
-}))
 
 vi.mock('../../src/features/runtime/app-runtime-controller', () => ({
   getAppRuntimeController: mocks.getAppRuntimeController,
@@ -44,13 +41,8 @@ describe('useMissionControlViewModel', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-05-17T10:00:00.000Z'))
-    mocks.loadAppSettings.mockResolvedValue({
-      ...DEFAULT_APP_SETTINGS,
-      missionDefaults: {
-        ...DEFAULT_APP_SETTINGS.missionDefaults,
-        adminRoster: ['Incident Controller', 'Ops Lead'],
-      },
-    })
+    adminStatus.mockResolvedValue(statusWithAdmins(['Ops Lead']))
+    setBrowserAdminAccess(adminStatus)
     resetStores()
   })
 
@@ -66,56 +58,41 @@ describe('useMissionControlViewModel', () => {
     resetStores()
   })
 
-  it('keeps roster failure separate and clears it on successful retry', async () => {
-    mocks.loadAppSettings.mockRejectedValueOnce(new Error('Roster unavailable'))
-    const { getModel } = renderHook()
-    await act(async () => { getModel().setShowUnlockDialog(true) })
-    expect(getModel().rosterError).toBe('Roster unavailable')
-    expect(getModel().actionError).toBeNull()
-    await act(async () => { getModel().retryAdminRoster() })
-    expect(getModel().rosterError).toBeNull()
-    expect(getModel().adminRoster).toContain('Ops Lead')
-  })
-
-  it('successful roster loading does not erase an unrelated mission action failure', async () => {
+  it('does not let an admin check erase an unrelated mission action failure', async () => {
     useMissionStore.setState({ phase: 'active', currentMission: createMission({ status: 'active' }), controller: createController({ pauseMission: vi.fn().mockRejectedValue(new Error('Pause failed')) }) })
     const { getModel } = renderHook()
     await act(async () => { await getModel().pauseOrResume() })
     expect(getModel().actionError).toBe('Pause failed')
-    await act(async () => { getModel().setShowUnlockDialog(true) })
-    expect(getModel().adminRoster).toContain('Ops Lead')
+    await act(async () => { getModel().setShowEvidenceLossDialog(true) })
+    expect(getModel().adminReadiness).toBe('ready')
     expect(getModel().actionError).toBe('Pause failed')
   })
 
-  it('retries roster loading when a failed dialog is closed and reopened', async () => {
-    mocks.loadAppSettings.mockRejectedValueOnce(new Error('Roster unavailable'))
+  it('distinguishes a running, failed and empty check so failure is never shown as "no admins" [DON-281]', async () => {
+    let answer: (value: AdminAccessReply) => void = () => undefined
+    adminStatus.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
     const { getModel } = renderHook()
-    await act(async () => { getModel().setShowUnlockDialog(true) })
-    expect(getModel().rosterError).toBe('Roster unavailable')
-    act(() => { getModel().setShowUnlockDialog(false) })
-    await act(async () => { getModel().setShowUnlockDialog(true) })
-    expect(getModel().rosterError).toBeNull()
+    await act(async () => { getModel().setShowEvidenceLossDialog(true) })
+    expect(getModel().adminReadiness).toBe('checking')
+    await act(async () => { answer(statusWithAdmins([])) })
+    expect(getModel().adminReadiness).toBe('none')
+
+    adminStatus.mockRejectedValueOnce(new Error('No answer'))
+    await act(async () => { getModel().recheckAdmins() })
+    expect(getModel().adminReadiness).toBe('error')
     expect(getModel().actionError).toBeNull()
+    adminStatus.mockResolvedValueOnce({ ...statusWithAdmins([]), state: 'damaged' })
+    await act(async () => { getModel().recheckAdmins() })
+    expect(getModel().adminReadiness).toBe('error')
+
+    // Closing and opening the question asks again.
+    act(() => { getModel().setShowEvidenceLossDialog(false) })
+    await act(async () => { getModel().setShowEvidenceLossDialog(true) })
+    expect(getModel().adminReadiness).toBe('ready')
   })
 
-  it('distinguishes a loading, failed and empty roster so failure is never shown as "no admins" [DON-281]', async () => {
-    let resolveSettings: (value: unknown) => void = () => undefined
-    mocks.loadAppSettings.mockReturnValueOnce(new Promise((resolve) => { resolveSettings = resolve }))
-    const { getModel } = renderHook()
-    await act(async () => { getModel().setShowUnlockDialog(true) })
-    expect(getModel().rosterStatus).toBe('loading')
-
-    await act(async () => { resolveSettings(settingsWithAdminRoster([])) })
-    expect(getModel().rosterStatus).toBe('ready')
-    expect(getModel().adminRoster).toEqual([])
-
-    mocks.loadAppSettings.mockRejectedValueOnce(new Error('Roster unavailable'))
-    await act(async () => { getModel().retryAdminRoster() })
-    expect(getModel().rosterStatus).toBe('error')
-  })
-
-  it('routes an empty roster through Settings and back to the same acknowledgement draft [DON-281]', async () => {
-    mocks.loadAppSettings.mockResolvedValueOnce(settingsWithAdminRoster([]))
+  it('leads from no admins through Settings and back to the same acknowledgement draft [DON-281]', async () => {
+    adminStatus.mockResolvedValueOnce(statusWithAdmins([]))
     const governanceController = createEvidenceLossGovernanceController()
     useMissionStore.setState({
       governanceController,
@@ -123,56 +100,35 @@ describe('useMissionControlViewModel', () => {
     })
     const { getModel } = renderHook()
     await act(async () => { getModel().setShowEvidenceLossDialog(true) })
-    expect(getModel().adminRoster).toEqual([])
+    expect(getModel().adminReadiness).toBe('none')
     act(() => getModel().setEvidenceLossReason('Crash logged at 22:14.'))
 
-    act(() => getModel().openAdminRosterSettings())
+    act(() => getModel().openAdminSettings())
     expect(getModel().showEvidenceLossDialog).toBe(false)
-    expect(useSettingsWorkspaceStore.getState()).toMatchObject({ open: true, focusTarget: 'admin-roster' })
+    expect(useSettingsWorkspaceStore.getState()).toMatchObject({ open: true, focusTarget: 'admin-sign-off' })
 
-    mocks.loadAppSettings.mockResolvedValueOnce(settingsWithAdminRoster(['Ops Lead']))
     await act(async () => { useSettingsWorkspaceStore.getState().closeWorkspace() })
     expect(getModel().showEvidenceLossDialog).toBe(true)
-    expect(getModel().adminRoster).toEqual(['Ops Lead'])
-    expect(getModel().selectedAdmin).toBe('Ops Lead')
+    expect(getModel().adminReadiness).toBe('ready')
     expect(getModel().evidenceLossReason).toBe('Crash logged at 22:14.')
     expect(governanceController.acknowledgeGovernanceEvidenceLoss).not.toHaveBeenCalled()
 
     await act(async () => getModel().confirmEvidenceLossAcknowledgement())
     expect(governanceController.acknowledgeGovernanceEvidenceLoss).toHaveBeenCalledWith({
       mission_id: 'mission-finished',
-      admin_name: 'Ops Lead',
       reason: 'Crash logged at 22:14.',
     })
   })
 
-  it('returns to the unlock dialog after an Admin Roster detour [DON-281]', async () => {
-    mocks.loadAppSettings.mockResolvedValueOnce(settingsWithAdminRoster([]))
-    useMissionStore.setState({
-      governanceController: createEvidenceLossGovernanceController(),
-      governanceMission: createMission({ id: 'mission-finalized', status: 'finalized' }),
-    })
-    const { getModel } = renderHook()
-    await act(async () => { getModel().setShowUnlockDialog(true) })
-    act(() => getModel().setUnlockReason('Add follow-up notes'))
-    act(() => getModel().openAdminRosterSettings())
-    expect(getModel().showUnlockDialog).toBe(false)
-
-    await act(async () => { useSettingsWorkspaceStore.getState().closeWorkspace() })
-    expect(getModel().showUnlockDialog).toBe(true)
-    expect(getModel().showEvidenceLossDialog).toBe(false)
-    expect(getModel().unlockReason).toBe('Add follow-up notes')
-  })
-
   it('does not reopen a governance decision for a mission that changed while Settings was open [DON-281]', async () => {
-    mocks.loadAppSettings.mockResolvedValueOnce(settingsWithAdminRoster([]))
+    adminStatus.mockResolvedValueOnce(statusWithAdmins([]))
     useMissionStore.setState({
       governanceController: createEvidenceLossGovernanceController(),
       governanceMission: createMission({ id: 'mission-finished', status: 'finished' }),
     })
     const { getModel } = renderHook()
     await act(async () => { getModel().setShowEvidenceLossDialog(true) })
-    act(() => getModel().openAdminRosterSettings())
+    act(() => getModel().openAdminSettings())
 
     act(() => useMissionStore.setState({
       governanceMission: createMission({ id: 'another-mission', status: 'finished' }),
@@ -186,7 +142,7 @@ describe('useMissionControlViewModel', () => {
     expect(getModel().showEvidenceLossDialog).toBe(false)
   })
 
-  it('ignores the roster detour while a governance action is in flight [DON-281]', async () => {
+  it('ignores the Settings detour while a governance action is in flight [DON-281]', async () => {
     let rejectAcknowledgement: (error: Error) => void = () => undefined
     const governanceController = {
       ...createEvidenceLossGovernanceController(),
@@ -204,12 +160,54 @@ describe('useMissionControlViewModel', () => {
     act(() => { void getModel().confirmEvidenceLossAcknowledgement() })
     expect(getModel().governanceBusy).toBe(true)
 
-    act(() => getModel().openAdminRosterSettings())
+    act(() => getModel().openAdminSettings())
     expect(getModel().showEvidenceLossDialog).toBe(true)
     expect(useSettingsWorkspaceStore.getState().open).toBe(false)
 
-    await act(async () => { rejectAcknowledgement(new Error('Selected admin is not authorized.')) })
-    expect(getModel().actionError).toMatch(/not authorized/i)
+    await act(async () => { rejectAcknowledgement(new Error('Not changed. No admin signed it off.')) })
+    expect(getModel().actionError).toMatch(/No admin signed/i)
+  })
+
+  it('offers the lost-history question only while Finish is refused for it, and sends exactly the signed words [DON-220]', async () => {
+    const signOff = { confirmation: 'Rang the host.', reason: 'Tracker deleted.' }
+    const finishMission = vi.fn()
+      .mockRejectedValueOnce(new Error(HISTORY_REFUSAL))
+      .mockRejectedValueOnce(new Error('Not finished. Check again, then sign it off again.'))
+      .mockRejectedValueOnce(new Error(HISTORY_REFUSAL))
+      .mockResolvedValueOnce(createMission({ status: 'finished' }))
+    useMissionStore.setState({ phase: 'active', currentMission: createMission({ status: 'active' }), controller: createController({ finishMission }) })
+    const { getModel } = renderHook()
+    act(() => getModel().setLostHistoryOpen(true))
+    expect(getModel().lostHistoryMissionId).toBeNull()
+    act(() => getModel().setShowFinishDialog(true))
+    await act(async () => { await getModel().confirmFinish() })
+    expect(finishMission).toHaveBeenLastCalledWith()
+    act(() => getModel().setLostHistoryOpen(true))
+    expect(getModel().lostHistoryMissionId).toBe(createMission({}).id)
+
+    // A refusal stays visible, and the way back in is still there.
+    await act(async () => { await getModel().confirmFinish(signOff) })
+    expect(finishMission).toHaveBeenLastCalledWith(signOff)
+    expect(getModel()).toMatchObject({ lostHistoryMissionId: null, showFinishDialog: true, actionError: 'Not finished. Check again, then sign it off again.' })
+    await act(async () => { await getModel().confirmFinish() })
+    act(() => getModel().setLostHistoryOpen(true))
+    await act(async () => { await getModel().confirmFinish(signOff) })
+    expect(getModel()).toMatchObject({ lostHistoryMissionId: null, showFinishDialog: false, actionError: null })
+  })
+
+  it('ends the signature when Finish stops before the desktop app could use it [DON-220]', async () => {
+    const port = vi.fn().mockResolvedValue({ code: 'done', state: 'configured', ready: true, copyWarning: false, admins: [] })
+    setBrowserAdminAccess(port)
+    try {
+      const finishMission = vi.fn().mockRejectedValueOnce(new Error('Could not settle tracking.'))
+      useMissionStore.setState({ phase: 'active', currentMission: createMission({ status: 'active' }), controller: createController({ finishMission }) })
+      const { getModel } = renderHook()
+      await act(async () => { await getModel().confirmFinish({ confirmation: 'Rang.', reason: 'Gone.' }, 'approval-1') })
+      expect(port).toHaveBeenCalledWith({ action: 'cancelApproval', approvalId: 'approval-1' })
+      expect(getModel().actionError).toBe('Could not settle tracking.')
+    } finally {
+      setBrowserAdminAccess(null)
+    }
   })
 
   it('requires duplicate mission-name acknowledgement before starting a conflicting mission', async () => {
@@ -424,7 +422,7 @@ describe('useMissionControlViewModel', () => {
     expect(getModel().startOffsetHours).toBe('2')
   })
 
-  it('loads admin roster when unlock is opened and sends selected unlock details', async () => {
+  it('asks only why when reopening a search, and says each change still needs two admins [DON-220]', async () => {
     const governanceController = {
       refreshGovernanceMission: vi.fn().mockResolvedValue(undefined),
       finalizeGovernanceMission: vi.fn(),
@@ -442,9 +440,8 @@ describe('useMissionControlViewModel', () => {
       await Promise.resolve()
     })
 
-    expect(mocks.loadAppSettings).toHaveBeenCalledOnce()
-    expect(getModel().adminRoster).toEqual(['Incident Controller', 'Ops Lead'])
-    expect(getModel().selectedAdmin).toBe('Incident Controller')
+    // A name from the roster is not proof, so none is offered or sent.
+    expect(adminStatus).not.toHaveBeenCalled()
 
     act(() => {
       getModel().setUnlockReason('Correcting post-incident metadata.')
@@ -455,11 +452,11 @@ describe('useMissionControlViewModel', () => {
 
     expect(governanceController.unlockGovernanceMission).toHaveBeenCalledWith({
       mission_id: 'mission-finalized',
-      admin_name: 'Incident Controller',
       reason: 'Correcting post-incident metadata.',
     })
     expect(getModel().showUnlockDialog).toBe(false)
     expect(getModel().unlockReason).toBe('')
+    expect(getModel().governanceFeedback).toMatch(/Two admins approved.*Each change still needs two admins/u)
   })
 
   it('binds recovery issuance, cancellation, and finalization custody to governance', async () => {
@@ -634,18 +631,16 @@ describe('useMissionControlViewModel', () => {
     expect(getModel().showFinalizeDialog).toBe(false)
     expect(getModel().showEvidenceLossDialog).toBe(true)
     expect(getModel().actionError).toBeNull()
-    expect(getModel().selectedAdmin).toBe('Incident Controller')
 
     act(() => getModel().setEvidenceLossReason('Known runtime loss reviewed.'))
     await act(async () => getModel().confirmEvidenceLossAcknowledgement())
 
     expect(governanceController.acknowledgeGovernanceEvidenceLoss).toHaveBeenCalledWith({
       mission_id: 'mission-finished',
-      admin_name: 'Incident Controller',
       reason: 'Known runtime loss reviewed.',
     })
     expect(getModel().showEvidenceLossDialog).toBe(false)
-    expect(getModel().governanceFeedback).toMatch(/complete remains unavailable/i)
+    expect(getModel().governanceFeedback).toMatch(/acknowledged by Incident Controller.*complete remains unavailable/i)
   })
 
   it('keeps archive guidance safe after closing the dialog [DON-446]', async () => {
@@ -1108,10 +1103,10 @@ function resetStores(): void {
   useIngestHealthStore.setState(useIngestHealthStore.getInitialState())
 }
 
-function settingsWithAdminRoster(adminRoster: readonly string[]) {
+function statusWithAdmins(names: readonly string[]): AdminAccessReply {
   return {
-    ...DEFAULT_APP_SETTINGS,
-    missionDefaults: { ...DEFAULT_APP_SETTINGS.missionDefaults, adminRoster },
+    code: 'done', state: names.length === 0 ? 'unconfigured' : 'configured', ready: names.length > 1, copyWarning: false,
+    admins: names.map((adminName) => ({ adminId: adminName, adminName, enrolledBy: 'first_setup' })),
   }
 }
 

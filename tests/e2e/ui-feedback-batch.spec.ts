@@ -208,7 +208,7 @@ test('archive recovery keeps the Mission card open and cannot be closed', async 
   await expect(page.getByTestId('mission-storage-state')).toContainText('recovery_required')
 })
 
-test('a rejected admin roster can be retried without leaving hide controls locked', async ({ page }) => {
+test('a failed admin check can be retried without leaving hide controls locked', async ({ page }) => {
   await page.evaluate(async () => {
     const storePath = '/src/features/mission/mission-store.ts'
     const settingsPath = '/src/features/settings/settings-types.ts'
@@ -221,9 +221,29 @@ test('a rejected admin roster can be retried without leaving hide controls locke
     Object.assign(window, { sartrackerElectron: { archiveReview: { supported: false }, loadAppSettings: async () => {
       roster.calls += 1
       if (!roster.available) throw new Error('Test roster unavailable')
-      return { ...DEFAULT_APP_SETTINGS, missionDefaults: { ...DEFAULT_APP_SETTINGS.missionDefaults, adminRoster: ['Ops Lead'] } }
+      return DEFAULT_APP_SETTINGS
+    }, adminAccess: async () => {
+      if (!roster.available) throw new Error('Test admin check unavailable')
+      return { code: 'done', state: 'configured', ready: false, copyWarning: false, admins: [{ adminId: 'a', adminName: 'Ops Lead', enrolledBy: 'first_setup' }] }
     } } })
-    useMissionStore.setState({ phase: 'idle', currentMission: null, governanceMission: { ...mission, status: 'finalized', storage_state: 'live' } })
+    useMissionStore.setState({ phase: 'idle', currentMission: null, governanceMission: { ...mission, status: 'finished', storage_state: 'live' } })
+    // Recording an evidence gap needs an admin who can sign it.
+    const evidenceHealth = {
+      state: 'critical', reason: 'renderer_pending_evidence_lost', pendingCount: 0, corruptCount: 0,
+      conflictCount: 0, rejectedCount: 0, affectedDeviceCount: 0, conflictDeviceIds: [],
+    }
+    const { useIngestHealthStore } = await import('/src/features/tracking/ingest-health-store.ts' as string)
+    useIngestHealthStore.setState({ evidenceHealth })
+    useMissionStore.setState({
+      governanceEvidenceHealth: evidenceHealth,
+      governanceController: {
+        ...useMissionStore.getState().governanceController,
+        issueGovernanceArchiveRecoveryCode: async () => ({
+          operationId: '11111111-1111-4111-8111-111111111111', recoveryCode: 'synthetic', expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        }),
+        finalizeGovernanceMission: async () => { throw new Error('Mission archive operation failed safely (ARCHIVE_EVIDENCE_HEALTH_BLOCKED).') },
+      },
+    })
     window.dispatchEvent(new Event('sartracker:settings-updated'))
   })
   // A background map refresh must not bypass the unavailable-settings state.
@@ -231,14 +251,19 @@ test('a rejected admin roster can be retried without leaving hide controls locke
     testRosterAvailability: { calls: number }
   }).testRosterAvailability.calls)).toBeGreaterThan(0)
   await openMissionPanel(page)
-  await page.getByTestId('mission-unlock-btn').click()
-  await expect(page.getByText('Test roster unavailable', { exact: true })).toBeVisible()
+  await page.getByTestId('mission-finalize-btn').click()
+  await page.getByTestId('archive-passphrase').fill('Synthetic Archive 2026!')
+  await page.getByTestId('archive-passphrase-confirmation').fill('Synthetic Archive 2026!')
+  await page.getByTestId('archive-issue-recovery-code').click()
+  await page.getByTestId('archive-recovery-code-confirmation').fill('synthetic')
+  await page.getByTestId('archive-finalize').click()
+  await expect(page.getByTestId('admin-not-set-up')).toContainText('Could not check admin sign-off.')
+  await expect(page.getByTestId('mission-evidence-loss-confirm')).toBeDisabled()
   await page.evaluate(() => {
     (window as Window & { testRosterAvailability: { available: boolean } }).testRosterAvailability.available = true
   })
-  await page.getByRole('button', { name: 'Retry admin roster' }).click()
-  await expect(page.getByText('Test roster unavailable', { exact: true })).toBeHidden()
-  await expect(page.getByTestId('mission-unlock-admin')).toHaveValue('Ops Lead')
+  await page.getByTestId('admin-not-set-up-action').click()
+  await expect(page.getByTestId('admin-not-set-up')).toBeHidden()
   await page.keyboard.press('Escape')
   await page.evaluate(async () => {
     const path = '/src/features/mission/mission-store.ts'

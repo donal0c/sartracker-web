@@ -9,6 +9,9 @@ import type {
   IngestEvidenceLossReason,
 } from '../../domain/tracking-ingest-evidence'
 
+import type { LostHistory } from '../../../shared/lost-history.mjs'
+import type { LostHistorySignOff } from '../../features/admin-sign-off/admin-access-types'
+
 export type { IngestEvidenceHealth } from '../../domain/tracking-ingest-evidence'
 
 export type MissionStatus = 'active' | 'paused' | 'finished' | 'finalized'
@@ -33,6 +36,8 @@ export type Mission = {
   readonly archive_recovery_code?: 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
   /** Explicit browser-validation correction epoch when no desktop review signal exists. */
   readonly correction_authorized?: boolean
+  /** Present only on a search finished without some of its tracker history [DON-220]. */
+  readonly lost_history?: LostHistory
 }
 
 /** One deliberate removal from the map. The stored positions never change. */
@@ -1022,7 +1027,6 @@ export type FinalizeMissionResult = {
 
 export type UnlockFinalizedMissionInput = {
   readonly mission_id: string
-  readonly admin_name: string
   readonly reason: string
 }
 
@@ -1031,7 +1035,6 @@ export type RestoreMissionForCorrectionInput = {
   readonly archiveId: string
   readonly operationId: string
   readonly sessionId: string
-  readonly admin_name: string
   readonly reason: string
 }
 
@@ -1076,6 +1079,8 @@ export type MissionReviewReadResult = {
   readonly correctionAuthorized?: boolean
   /** First recorded moment the finish was both effective and saved, when known. */
   readonly finishKnownAt?: string
+  /** The permanent warning, independent of the bounded audit-event page. */
+  readonly lostHistory?: LostHistory
 }
 
 export type CreateMissionInput = {
@@ -1616,7 +1621,8 @@ export type MissionStore = Partial<RetiredGpxStore> & {
   readonly holdMissionForRecovery: (missionId: string) => Promise<Mission>
   /** Lifts a recovery hold; a mission the operator paused before the crash stays paused. */
   readonly resumeRecoveredMission: (missionId: string) => Promise<Mission>
-  readonly finishMission: (missionId: string) => Promise<Mission>
+  /** `signOff` is only for history that one admin has signed off as gone for good. */
+  readonly finishMission: (missionId: string, signOff?: LostHistorySignOff) => Promise<Mission>
   readonly finalizeMission: (
     missionId: string,
     custody: MissionArchiveCustodyInput,

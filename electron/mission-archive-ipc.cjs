@@ -4,6 +4,8 @@ const { createHash, randomUUID: cryptoRandomUUID, timingSafeEqual } = require('n
 
 const { generateRecoveryCode: generateArchiveRecoveryCode } = require('./archive-crypto.cjs')
 const { encodeCleanupFailureDiagnosticToken } = require('./archive-cleanup-failure.cjs')
+const { CLOSED_EDIT_APPROVAL_REQUIRED } = require('./closed-edit-authority.cjs')
+const { MAX_CORRECTION_REASON_BYTES } = require('./correction-reason-limit.cjs')
 
 const MISSION_ARCHIVE_PROGRESS_CHANNEL = 'sartracker:mission-archive:progress'
 const RECOVERY_ISSUANCE_LIFETIME_MS = 10 * 60_000
@@ -13,8 +15,6 @@ const MAX_ARCHIVE_ID_BYTES = 200
 const MAX_PASSPHRASE_BYTES = 1_024
 const MAX_MISSION_NAME_BYTES = 1_024
 const MAX_MISSION_CONFIRMATION_BYTES = MAX_MISSION_NAME_BYTES
-const MAX_CORRECTION_ADMIN_BYTES = 160
-const MAX_CORRECTION_REASON_BYTES = 4_000
 const MAX_PROGRESS_DETAIL_BYTES = 200
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 const RECOVERY_CODE = /^(?:[0-9A-HJKMNP-TV-Z]{5}-){7}[0-9A-HJKMNP-TV-Z]{5}$/u
@@ -251,7 +251,7 @@ function projectArchiveResult(input) {
   const supplementReason = normalizeNullableText(
     input.supplement_reason,
     'Mission archive supplement reason',
-    2_000,
+    MAX_CORRECTION_REASON_BYTES,
     true,
   )
   const supplementCreatedAt = normalizeNullableTimestamp(
@@ -363,6 +363,7 @@ function normalizeSha256(value, label) {
 
 /** Replaces store/worker text with one stable non-secret terminal failure. */
 function closeArchiveFailure(error, fallbackCode) {
+  if (error?.code === CLOSED_EDIT_APPROVAL_REQUIRED) return error
   const code = error?.code === 'EVIDENCE_HEALTH_BLOCKED'
     ? 'ARCHIVE_EVIDENCE_HEALTH_BLOCKED'
     : typeof error?.code === 'string' && ARCHIVE_ERROR_CODE.test(error.code)
@@ -747,20 +748,16 @@ function registerMissionArchiveIpcHandlers(input) {
 
   input.ipcMain.handle(channels.unlockFinalizedMission, async (event, request) => {
     input.validateIpcSender(event)
+    // No name is accepted: who approved comes only from their own proof.
     requireExactRecord(
       request,
-      ['mission_id', 'admin_name', 'reason'],
+      ['mission_id', 'reason'],
       'Mission correction unlock request',
     )
     const missionId = normalizeIdentifier(
       request.mission_id,
       'Mission correction mission identity',
       MAX_MISSION_ID_BYTES,
-    )
-    const adminName = normalizeCorrectionAuthority(
-      request.admin_name,
-      'Mission correction authority',
-      MAX_CORRECTION_ADMIN_BYTES,
     )
     const reason = normalizeCorrectionAuthority(
       request.reason,
@@ -770,7 +767,6 @@ function registerMissionArchiveIpcHandlers(input) {
     try {
       const result = await missionStore.unlockFinalizedMission({
         mission_id: missionId,
-        admin_name: adminName,
         reason,
       })
       return projectUnlockedMissionResult(result, missionId)
@@ -784,7 +780,7 @@ function registerMissionArchiveIpcHandlers(input) {
     const senderId = observeSender(event.sender)
     requireExactRecord(
       request,
-      ['admin_name', 'archiveId', 'mission_id', 'operationId', 'reason', 'sessionId'],
+      ['archiveId', 'mission_id', 'operationId', 'reason', 'sessionId'],
       'Mission archive correction restore request',
     )
     const missionId = normalizeIdentifier(
@@ -809,11 +805,6 @@ function registerMissionArchiveIpcHandlers(input) {
       MAX_OPERATION_ID_BYTES,
       UUID_V4,
     )
-    const adminName = normalizeCorrectionAuthority(
-      request.admin_name,
-      'Mission correction authority',
-      MAX_CORRECTION_ADMIN_BYTES,
-    )
     const reason = normalizeCorrectionAuthority(
       request.reason,
       'Mission correction reason',
@@ -837,6 +828,10 @@ function registerMissionArchiveIpcHandlers(input) {
     let result = null
     let operationFailure = null
     try {
+      // Nobody is asked to approve a restore that could not go ahead. Then asked before the
+      // archive is copied out; the store asks again before it commits.
+      input.archiveReviewSessionManager.assertCorrectionSession?.({ senderId, sessionId, operationId, archiveId })
+      await missionStore.assertUnlockApproved?.(missionId, archiveId)
       try {
         const correctionSnapshotUse = input.archiveReviewSessionManager.beginCorrectionSnapshotUse({
           senderId,
@@ -862,7 +857,6 @@ function registerMissionArchiveIpcHandlers(input) {
             ? {}
             : { attachment_mappings: snapshot.attachmentMappings }),
           signal: controller.signal,
-          admin_name: adminName,
           reason,
         })
       } catch (error) {

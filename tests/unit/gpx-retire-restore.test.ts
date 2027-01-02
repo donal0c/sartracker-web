@@ -4,6 +4,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 
 import { afterEach, describe, expect, it } from 'vitest'
+import { withTwoAdmins, withoutAdmins } from './helpers/two-admin-approval'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3') as typeof import('better-sqlite3')
@@ -33,10 +34,13 @@ type Store = {
   readonly prepareClose: () => Promise<void>
   readonly close: () => void
 }
-const { createElectronMissionStore, CURRENT_SCHEMA_VERSION } = require('../../electron/mission-store.cjs') as {
+const { createElectronMissionStore: openMissionStore, CURRENT_SCHEMA_VERSION } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (options: { readonly userDataPath: string; readAdminRoster?: () => Promise<string[]> }) => Store
   readonly CURRENT_SCHEMA_VERSION: number
 }
+
+/** Every later call is one that two synthetic admins approved; who may change a closed search is tested elsewhere [DON-220]. */
+const createElectronMissionStore: typeof openMissionStore = (options) => withTwoAdmins(openMissionStore(options))
 
 const TRACK = `<gpx version="1.1"><trk><name>Tomies Wood</name><trkseg>
   <trkpt lat="52.030" lon="-9.600"><time>2026-06-29T09:00:00Z</time></trkpt>
@@ -179,9 +183,9 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
     const { missionStore, mission } = await retiredTrack()
     const row = (await missionStore.listRetiredGpxPage({ missionId: mission.id })).entries[0]!
     await missionStore.finishMission(mission.id)
-    await expect(missionStore.restoreGpxImport(row)).rejects.toThrow(/finished/)
+    await expect(withoutAdmins(missionStore).restoreGpxImport(row)).rejects.toThrow(/finished/)
     await missionStore.finalizeMission(mission.id)
-    await expect(missionStore.restoreGpxImport(row)).rejects.toThrow(/finished/)
+    await expect(withoutAdmins(missionStore).restoreGpxImport(row)).rejects.toThrow(/finished/)
     await missionStore.unlockFinalizedMission({ mission_id: mission.id, admin_name: 'Duty Admin', reason: 'Correct accidental retirement' })
     await missionStore.restoreGpxImport(row)
     expect((await missionStore.listRetiredGpxPage({ missionId: mission.id })).entries).toEqual([])

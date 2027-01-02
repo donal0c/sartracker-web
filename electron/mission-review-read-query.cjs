@@ -7,9 +7,11 @@ const MAX_AUDIT_QUERY_LIMIT = 5_001
 const {
   assertMissionLiveReviewAvailable,
 } = require('./mission-live-review-access.cjs')
+const { readSavedLostHistory } = require('./lost-history.cjs')
 // Long lists of fix IDs belong to a summary event that is listed.
 const { REMOVED_PART } = require('./breadcrumb-removals.cjs')
 const { summarizeOversizedCorrectionUnlock } = require('./archive-correction-unlock-event.cjs')
+const { MAX_CORRECTION_REASON_BYTES } = require('./correction-reason-limit.cjs')
 const {
   deriveArchiveLifecycleEventId,
   readCurrentMissionFinalizationBoundary,
@@ -32,6 +34,7 @@ function readMissionReviewSummary(database, input) {
         normalized.missionId,
       ),
       ...readFinishKnownAt(database, normalized.missionId),
+      ...readLostHistoryWarning(database, normalized.missionId),
     }
   })
   const result = readSnapshot()
@@ -52,6 +55,12 @@ function readFinishKnownAt(database, missionId) {
     ORDER BY rowid DESC LIMIT 1`).get(missionId, mission.finish_time)
   if (finish?.recording_completeness !== 'complete' || typeof finish.recorded_at !== 'string') return {}
   return { finishKnownAt: finish.recorded_at > finish.timestamp ? finish.recorded_at : finish.timestamp }
+}
+
+/** Reads the permanent lost-history warning by its own id, however long the audit log is. */
+function readLostHistoryWarning(database, missionId) {
+  const lostHistory = readSavedLostHistory(database, missionId)
+  return lostHistory === null ? {} : { lostHistory }
 }
 
 /** Reads the durable correction epoch independently of the bounded audit page. */
@@ -85,7 +94,7 @@ function readMissionCorrectionAuthorization(database, missionId) {
   return authority !== ''
     && Buffer.byteLength(authority, 'utf8') <= 200
     && reason !== ''
-    && Buffer.byteLength(reason, 'utf8') <= 4_000
+    && Buffer.byteLength(reason, 'utf8') <= MAX_CORRECTION_REASON_BYTES
 }
 
 /** Returns the bounded newest-first audit page with the established telemetry policy. */

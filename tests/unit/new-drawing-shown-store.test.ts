@@ -11,6 +11,7 @@ import { getDrawingBearingNotice } from '../../src/features/drawings/drawing-bea
 import { buildDrawingInput, createBearingLineDraft, createDraftFromDrawing } from '../../src/features/drawings/drawing-builders'
 import { projectReplayMap } from '../../src/features/mission-review/replay-map-projection'
 import type { Drawing } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import { withTwoAdmins } from './helpers/two-admin-approval'
 
 /**
  * Saving a new drawing and showing its layer is one store transaction
@@ -35,9 +36,12 @@ type Store = {
   readonly patchLayerCatalogMetadata: (input: unknown) => Promise<readonly Row[]>
   readonly listMissionEvents: (missionId: string) => Promise<readonly { readonly event_type: string; readonly details_json: string | null }[]>
 }
-const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+const { createElectronMissionStore: openMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (options: { readonly userDataPath: string; readonly readAdminRoster?: () => Promise<readonly string[]> }) => Store
 }
+
+/** Every later call is one that two synthetic admins approved; who may change a closed search is tested elsewhere [DON-220]. */
+const createElectronMissionStore: typeof openMissionStore = (options) => withTwoAdmins(openMissionStore(options))
 const { registerNewDrawingSaveIpcHandler } = require('../../electron/new-drawing-save-ipc.cjs') as {
   readonly registerNewDrawingSaveIpcHandler: (input: {
     readonly ipcMain: { readonly handle: (channel: string, handler: (event: unknown, ...args: readonly unknown[]) => unknown) => void }

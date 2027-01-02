@@ -14,8 +14,8 @@ import { BreadcrumbRemovalPanel } from './breadcrumb-removal-panel'
 type Loaded = { readonly areas: readonly Drawing[]; readonly people: readonly { readonly id: string; readonly label: string }[] }
 
 /**
- * Corrects breadcrumbs on a finished mission. Shown only while that mission is
- * open for correction. The mission store checks that again on every change.
+ * Corrects breadcrumbs on a finished mission that is not locked. A preview is
+ * free; the mission store then needs two admins for each change [DON-220].
  */
 export function ReviewBreadcrumbRemovals({ mission, onChanged }: {
   readonly mission: { readonly id: string; readonly name: string }
@@ -75,10 +75,13 @@ export function ReviewBreadcrumbRemovals({ mission, onChanged }: {
     <button className="sar-button mt-2 px-3 py-1.5" type="button" onClick={refresh}>Retry</button>
   </div>
   if (loaded === null) return <p role="status">Loading breadcrumb corrections…</p>
-  return <BreadcrumbRemovalPanel state={state} controller={controller} canPick={false} previewPlace="sketch" onOpen={refresh} people={loaded.people}
-    areas={loaded.areas.map(area => ({ id: area.id, label: area.name }))}>
-    {state.preview !== null && <Sketch xy={state.preview.xy} areas={loaded.areas.filter(area => state.draft.areaIds.includes(area.id))} />}
-  </BreadcrumbRemovalPanel>
+  return <>
+    <p className="mb-2 text-xs text-stone-300" data-testid="breadcrumb-removals-closed">This search is closed. Two admins must approve each removal, and each time breadcrumbs are put back.</p>
+    <BreadcrumbRemovalPanel state={state} controller={controller} canPick={false} previewPlace="sketch" onOpen={refresh} people={loaded.people}
+      areas={loaded.areas.map(area => ({ id: area.id, label: area.name }))}>
+      {state.preview !== null && <Sketch xy={state.preview.xy} areas={loaded.areas.filter(area => state.draft.areaIds.includes(area.id))} />}
+    </BreadcrumbRemovalPanel>
+  </>
 }
 
 const WIDTH = 480

@@ -18,6 +18,8 @@ const REMOVED = 'breadcrumbs_removed'
 const REMOVED_PART = 'breadcrumbs_removed_part'
 const RESTORED = 'breadcrumbs_restored'
 const MAX_PART_IDS = 1_000
+/** A removal's summary names its people up to this many. */
+const MAX_SUMMARY_PEOPLE = 100
 const MAX_PART_BYTES = 48 * 1024
 /** Flags held for each removed fix. */
 const REMOVED_NOW = 1
@@ -41,6 +43,21 @@ function createRemovalEventId(missionId) {
 function readRemovalRevision(db, missionId) {
   return Number(db.prepare(`SELECT COUNT(*) AS count FROM mission_events
     WHERE ${REMOVAL_EVENTS} AND event_type IN ('${REMOVED}', '${RESTORED}')`).get({ missionId }).count)
+}
+
+/**
+ * What a preview says about a removal besides its fixes and areas. A preview
+ * is out of date once either changes: the names of its people, or any search
+ * pass, since each save of one may cite other fixes.
+ */
+function readRemovalContext(db, missionId, deviceIds) {
+  const readName = db.prepare('SELECT name FROM devices WHERE mission_id = ? AND device_id = ?').pluck()
+  return {
+    names: deviceIds.map(deviceId => readName.get(missionId, deviceId) ?? null),
+    passes: db.prepare(`SELECT COALESCE(json_group_array(json_array(id, version_sequence, (SELECT COUNT(*) FROM search_pass_evidence_links AS link
+        WHERE link.pass_id = pass.id AND link.version_sequence = pass.version_sequence AND link.link_kind = 'track'))), '[]')
+      FROM (SELECT id, version_sequence FROM search_passes WHERE mission_id = ? ORDER BY id) AS pass`).pluck().get(missionId),
+  }
 }
 
 /** Hashes the exact fixes in order, so a lost or altered part cannot pass as complete. */
@@ -183,6 +200,53 @@ function readVerifiedRemoval(db, header, pieces) {
     owners.push({ deviceId: piece.device_id, position })
   }
   return digest.finish() === header.digest ? { words, count, owners } : null
+}
+
+/**
+ * What undoing one removal would return to the map, or null if the removal
+ * cannot be read in full, by the same check that decides whether maps apply
+ * it. Who, when and how many come from the positions it names. The summary is
+ * not covered by that check, so it is only compared with them.
+ */
+function readRemovalUndo(db, { missionId, removalId }) {
+  return db.transaction(() => {
+    const records = loadRemovalRecords(db, missionId)
+    const header = records.headers.get(removalId)
+    const pieces = records.pieces.get(removalId) ?? []
+    const found = header === undefined ? null : readVerifiedRemoval(db, header, pieces)
+    if (found === null) return null
+    const readOwners = db.prepare(`SELECT positions.device_id, COUNT(*), MIN(positions.timestamp), MAX(positions.timestamp)
+      FROM (SELECT DISTINCT value FROM json_each(?)) AS wanted CROSS JOIN positions ON positions.id = wanted.value
+      WHERE +positions.mission_id = ? GROUP BY positions.device_id ORDER BY positions.device_id`).raw()
+    const counts = new Map()
+    let positionCount = 0
+    let from = null
+    let to = null
+    for (const { position } of found.owners) {
+      for (const [deviceId, count, first, last] of readOwners.all(JSON.stringify(readPiece(db, position).position_ids), missionId)) {
+        counts.set(deviceId, (counts.get(deviceId) ?? 0) + count)
+        positionCount += count
+        if (from === null || first < from) from = first
+        if (to === null || last > to) to = last
+      }
+    }
+    const deviceIds = [...counts.keys()]
+    const { names } = readRemovalContext(db, missionId, deviceIds)
+    const summary = parseDetails(db.prepare('SELECT details_json FROM mission_events WHERE rowid = ?').pluck().get(header.position))
+    const samePeople = ids => ids.every(id => counts.has(id)) && new Set(ids).size === counts.size
+    return {
+      positionCount, from, to, removedAt: header.timestamp, reasonThen: header.reason,
+      selection: { mode: header.mode, ...Array.isArray(summary.selection?.areas) ? { areas: summary.selection.areas.map(area => ({ name: area?.name })) } : {} },
+      people: deviceIds.map((deviceId, index) => ({ deviceId, name: names[index] ?? deviceId, count: counts.get(deviceId) })),
+      // Lines are cut by the person each piece names, so those are redrawn as well.
+      redraw: [...new Set([...deviceIds, ...found.owners.map(owner => owner.deviceId)])],
+      summaryMatches: header.positionCount === positionCount && header.from === from && header.to === to
+        && summary.device_count === counts.size && samePeople(found.owners.map(owner => owner.deviceId))
+        // A large removal is saved without its list of people.
+        && (Array.isArray(summary.device_ids) ? samePeople(summary.device_ids) : summary.device_ids === null && counts.size > MAX_SUMMARY_PEOPLE)
+        && pieces.every(piece => piece.timestamp === header.timestamp),
+    }
+  })()
 }
 
 /**
@@ -366,7 +430,7 @@ function replayRemovalLimitations(db, input) {
 }
 
 module.exports = {
-  REMOVAL_EVENTS, REMOVED, REMOVED_PART, RESTORED,
+  MAX_SUMMARY_PEOPLE, REMOVAL_EVENTS, REMOVED, REMOVED_PART, RESTORED,
   createRemovalDigest, createRemovalEventId, enableBreadcrumbRemovalDisplay, parseDetails, prepareBreadcrumbFilter, readBreadcrumbRemovals,
-  readRemovalRevision, readRemovedBreadcrumbTimes, replayRemovalLimitations, splitRemovalParts, tagReplayTracks, visitRemovedFixes,
+  readRemovalContext, readRemovalRevision, readRemovalUndo, readRemovedBreadcrumbTimes, replayRemovalLimitations, splitRemovalParts, tagReplayTracks, visitRemovedFixes,
 }

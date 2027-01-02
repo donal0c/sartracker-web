@@ -6,6 +6,8 @@ const { randomUUID } = require('node:crypto')
 const {
   captureCorrectionDirectoryIdentity,
 } = require('./archive-correction-directory-capability.cjs')
+const { isApprovalEvidence } = require('./closed-edit-authority.cjs')
+const { MAX_CORRECTION_REASON_BYTES } = require('./correction-reason-limit.cjs')
 
 const DEFAULT_WORKER_PATH = path.join(__dirname, 'archive-correction-worker.cjs')
 const CANCEL_GRACE_MS = 2_000
@@ -192,18 +194,21 @@ function normalizeRequest(input) {
     throw createFailure('ARCHIVE_REHYDRATE_REQUEST_INVALID')
   }
   const fields = ['databasePath', 'snapshotPath', 'missionId', 'archiveId', 'operationId',
-    'finalizedEpoch', 'adminName', 'reason', 'attachmentDirectory', 'attachmentMappings',
+    'finalizedEpoch', 'adminName', 'approval', 'reason', 'attachmentDirectory', 'attachmentMappings',
     'expectedSha256', 'expectedIdentity', 'faultInjection', 'workerPath', 'signal',
     'createUtilityProcess']
   if (Object.keys(input).some((key) => !fields.includes(key))) {
     throw createFailure('ARCHIVE_REHYDRATE_REQUEST_INVALID')
   }
   for (const [key, maximum] of [['databasePath', 8_192], ['snapshotPath', 8_192],
-    ['missionId', 200], ['archiveId', 200], ['adminName', 160], ['reason', 4_000]]) {
+    ['missionId', 200], ['archiveId', 200], ['adminName', 160], ['reason', MAX_CORRECTION_REASON_BYTES]]) {
     const value = input[key]
     if (typeof value !== 'string' || value.length < 1 || Buffer.byteLength(value, 'utf8') > maximum) {
       throw createFailure('ARCHIVE_REHYDRATE_REQUEST_INVALID')
     }
+  }
+  if (!isApprovalEvidence(input.approval) || input.approval.approvers[0].admin_name !== input.adminName) {
+    throw createFailure('ARCHIVE_REHYDRATE_REQUEST_INVALID')
   }
   if (!path.isAbsolute(input.databasePath) || path.resolve(input.databasePath) !== input.databasePath
     || !path.isAbsolute(input.snapshotPath) || path.resolve(input.snapshotPath) !== input.snapshotPath) {
@@ -258,6 +263,7 @@ function normalizeRequest(input) {
     operationId: typeof input.operationId === 'string' ? input.operationId : randomUUID(),
     finalizedEpoch: input.finalizedEpoch,
     adminName: input.adminName,
+    approval: structuredClone(input.approval),
     reason: input.reason,
     expectedSha256: input.expectedSha256,
     expectedIdentity: Object.freeze({ ...input.expectedIdentity }),
@@ -283,6 +289,7 @@ function serializeRequest(request) {
     operationId: request.operationId,
     finalizedEpoch: request.finalizedEpoch,
     adminName: request.adminName,
+    approval: request.approval,
     reason: request.reason,
     expectedSha256: request.expectedSha256,
     expectedIdentity: request.expectedIdentity,

@@ -13,6 +13,7 @@ import { _electron as electron } from 'playwright'
 import { generateMissionStoreFixture } from '../../build/seed-mission-store-runtime.js'
 import { hashCandidateFile } from './candidate-artifacts.mjs'
 import { createCompositeSourceManifest } from './composite-manifest.mjs'
+import { callWithTwoAdmins } from './two-admin-approval.mjs'
 import { C28_VARIANT_AXIS_MAP } from './composite-coverage.mjs'
 import { validateCompositeReceipt, validateCompositeVariantReceipt } from './composite-receipts.mjs'
 import {
@@ -1675,20 +1676,10 @@ async function runArchiveReview(page, missionId, archiveId, passphrase, selected
       replayTrackCount: replay?.totalTrackCount,
       closed: false,
     }
-    const restoreResult = await page.evaluate(async (input) => {
-      const bridge = window.sartrackerElectron
-      if (bridge?.missionStore?.restoreMissionForCorrection === undefined) {
-        throw new Error('Correction restore preload bridge is unavailable.')
-      }
-      return bridge.missionStore.restoreMissionForCorrection({
-        admin_name: 'C28 Composite Admin',
-        archiveId: input.archiveId,
-        mission_id: input.missionId,
-        operationId: input.operationId,
-        reason: 'C28 composite correction restore proof',
-        sessionId: input.sessionId,
-      })
-    }, { archiveId, missionId, operationId, sessionId: opened.sessionId })
+    const restoreResult = await callWithTwoAdmins(page, 'restoreMissionForCorrection', {
+      archiveId, mission_id: missionId, operationId, sessionId: opened.sessionId,
+      reason: 'C28 composite correction restore proof',
+    })
     const restoredMission = await page.evaluate(async (selectedMissionId) => {
       const store = window.sartrackerElectron?.missionStore
       return store?.getMission(selectedMissionId)

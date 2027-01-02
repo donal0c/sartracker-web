@@ -1,3 +1,4 @@
+import type { LostHistorySignOff } from '../admin-sign-off/admin-access-types'
 import type {
   CreateMissionInput,
   Mission,
@@ -48,7 +49,8 @@ export type MissionRuntimeController = {
   readonly hasMissionNameConflict: (name: string) => Promise<boolean>
   readonly pauseMission: () => Promise<Mission | null>
   readonly resumeMission: (day?: StartSearchDay) => Promise<Mission | null>
-  readonly finishMission: () => Promise<Mission | null>
+  /** `signOff` carries one admin's signed words when some history is gone for good [DON-220]. */
+  readonly finishMission: (signOff?: LostHistorySignOff) => Promise<Mission | null>
   readonly resumeRecoverableMission: () => Promise<Mission | null>
   readonly startFresh: () => Promise<Mission | null>
 }
@@ -135,12 +137,12 @@ export async function startMissionRuntime(
       await requestAutosaveSync('mission-resume')
       return mission
     },
-    finishMission: async () => {
+    finishMission: async (signOff) => {
       if (currentMission === null) {
         return null
       }
 
-      const mission = await finishPersistedMission(currentMission.id)
+      const mission = await finishPersistedMission(currentMission.id, signOff)
       currentMission = null
       currentRecoverableMission = null
       publishRuntime()
@@ -193,8 +195,10 @@ export async function startMissionRuntime(
   }
 
   /** Runs the persisted finish transition under any feature-owned lifecycle fence. */
-  async function finishPersistedMission(missionId: string): Promise<Mission> {
-    const finish = () => dependencies.missionStore.finishMission(missionId)
+  async function finishPersistedMission(missionId: string, signOff?: LostHistorySignOff): Promise<Mission> {
+    const finish = () => signOff === undefined
+      ? dependencies.missionStore.finishMission(missionId)
+      : dependencies.missionStore.finishMission(missionId, signOff)
     return dependencies.runMissionFinish === undefined
       ? finish()
       : dependencies.runMissionFinish(missionId, finish)

@@ -50,10 +50,13 @@ function groupByDevice(positions: readonly Position[]): ReadonlyMap<string, read
 /** The same operator rules as the desktop store, kept in the browser for UI checks only. */
 export function createBrowserBreadcrumbRemovals(store: {
   readonly read: () => RemovalRecords
-  readonly assertWritable: (missionId: string) => unknown
+  /** Refuses a locked search. Preparing a change to a finished one needs no approval. */
+  readonly assertPreviewable: (missionId: string) => unknown
+  /** Refuses, or records the approval a finished search needs, once the change could otherwise be saved. */
+  readonly authorize: (missionId: string, method: string, reason: string | null, input: unknown) => void
   readonly append: (missionId: string, eventType: string, details: Record<string, unknown>) => void
 }): BreadcrumbRemovalStoreBoundary {
-  const held = new Map<string, { readonly preview: BreadcrumbRemovalPreview; readonly details: Omit<Details, 'removal_id' | 'reason'>; readonly outlines: ReadonlyMap<string, string> }>()
+  const held = new Map<string, { readonly preview: BreadcrumbRemovalPreview; readonly details: Omit<Details, 'removal_id' | 'reason'>; readonly areas: readonly Drawing[] }>()
   const findArea = (missionId: string, id: string) => store.read().drawings.find(drawing => drawing.id === id && drawing.mission_id === missionId &&
     (drawing.type === 'search_area' || drawing.type === 'search_sector') && !drawing.retired_at)
   return {
@@ -77,7 +80,7 @@ export function createBrowserBreadcrumbRemovals(store: {
     previewBreadcrumbRemoval: async input => {
       const selection = normalizeBreadcrumbSelection(input)
       const { missionId } = selection
-      store.assertWritable(missionId)
+      store.assertPreviewable(missionId)
       const { missionEvents, positions } = store.read()
       const { revision, ids: removed } = readRemovals(missionEvents, missionId)
       const areas = (selection.areaIds ?? []).map(id => {
@@ -102,7 +105,7 @@ export function createBrowserBreadcrumbRemovals(store: {
         devices, from: chosen[0]?.timestamp ?? null, to: chosen.at(-1)?.timestamp ?? null, searchPassCount: 0,
         xy: Float64Array.from(chosen.flatMap(position => [position.lon, position.lat])),
       }
-      held.set(missionId, { preview, outlines: new Map(areas.map(area => [area.id, area.geometry_json])), details: {
+      held.set(missionId, { preview, areas, details: {
         position_ids: chosen.map(position => position.id), mode: selection.mode, areas: areas.map(area => area.name),
         from: preview.from ?? '', to: preview.to ?? '',
       } })
@@ -114,24 +117,29 @@ export function createBrowserBreadcrumbRemovals(store: {
       for (const [missionId, { preview }] of held) if (preview.token === target) return held.delete(missionId)
       return false
     },
-    confirmBreadcrumbRemoval: async ({ missionId, token, reason }) => {
+    confirmBreadcrumbRemoval: async (input) => {
+      const { missionId, token, reason } = input
       if (reason.trim() === '') throw new Error('Enter a reason for removing these breadcrumbs.')
-      store.assertWritable(missionId)
       const current = held.get(missionId)
       if (current === undefined || current.preview.token !== token ||
         readRemovals(store.read().missionEvents, missionId).revision !== current.preview.revision) throw new Error(STALE)
-      for (const [id, outline] of current.outlines) if (findArea(missionId, id)?.geometry_json !== outline) throw new Error(CHANGED_AREA)
+      for (const { id, name, geometry_json } of current.areas) {
+        const area = findArea(missionId, id)
+        if (area?.geometry_json !== geometry_json || area.name !== name) throw new Error(CHANGED_AREA)
+      }
+      store.authorize(missionId, 'confirmBreadcrumbRemoval', reason.trim(), input)
       const removalId = crypto.randomUUID()
       const { positionCount } = current.preview
       store.append(missionId, 'breadcrumbs_removed', { removal_id: removalId, reason: reason.trim(), position_count: positionCount, ...current.details })
       held.delete(missionId)
       return { removalId, positionCount }
     },
-    restoreBreadcrumbRemoval: async ({ missionId, removalId }) => {
-      store.assertWritable(missionId)
+    restoreBreadcrumbRemoval: async (input) => {
+      const { missionId, removalId } = input
       const removal = readRemovals(store.read().missionEvents, missionId).removals.find(candidate => candidate.id === removalId)
       if (removal === undefined) throw new Error('This removal is not in the mission record.')
       if (removal.restoredAt !== null) throw new Error('These breadcrumbs are already back on the map.')
+      store.authorize(missionId, 'restoreBreadcrumbRemoval', null, input)
       store.append(missionId, 'breadcrumbs_restored', { removal_id: removalId, position_count: removal.positionCount })
       return { removalId }
     },

@@ -8,6 +8,7 @@ import { serialize } from 'node:v8'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { startArchiveCorrectionWorker } from '../../electron/archive-correction-runner.cjs'
+import { approvalOf } from './helpers/two-admin-approval'
 
 type FakeUtility = EventEmitter & {
   readonly postMessage: ReturnType<typeof vi.fn>
@@ -186,6 +187,19 @@ describe('archive correction utility runner', () => {
     await expect(operation).rejects.toMatchObject({ code: 'ARCHIVE_REHYDRATE_FAILED' })
     await expect(operation.workerExited).resolves.toBeUndefined()
   })
+
+  it.each([
+    ['none', undefined],
+    ['one person twice', { ...approvalOf('Duty Admin'), approvers: [approvalOf('Duty Admin').approvers[0], approvalOf('Duty Admin').approvers[0]] }],
+    ['only one person', { ...approvalOf('Duty Admin'), approvers: approvalOf('Duty Admin').approvers.slice(0, 1) }],
+    ['other names than the one recorded', approvalOf('Someone Else')],
+  ])('starts nothing when the two-admin approval holds %s [DON-220]', async (_name, approval) => {
+    const utility = fakeUtility()
+    const createUtilityProcess = vi.fn(() => utility)
+    await expect((async () => startArchiveCorrectionWorker(correctionInput(utility, { approval, createUtilityProcess })))())
+      .rejects.toThrow(/ARCHIVE_REHYDRATE_REQUEST_INVALID/u)
+    expect(createUtilityProcess).not.toHaveBeenCalled()
+  })
 })
 
 function fakeUtility(): FakeUtility {
@@ -209,6 +223,7 @@ function correctionInput(utility: FakeUtility, overrides: Readonly<Record<string
     expectedIdentity: { dev: 1, ino: 1, sizeBytes: 1 },
     finalizedEpoch: 1,
     adminName: 'Duty Admin',
+    approval: approvalOf('Duty Admin'),
     reason: 'Correction',
     attachmentDirectory: path.join(root, 'attachments'),
     attachmentMappings: [],

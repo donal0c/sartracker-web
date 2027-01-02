@@ -238,7 +238,6 @@ describe('mission archive IPC containment [DON-248]', () => {
       archiveId: 'archive-1',
       operationId: OPERATION_ID,
       sessionId: '44444444-4444-4444-8444-444444444444',
-      admin_name: 'Duty Admin',
       reason: 'Correct a recorded clue.',
     })).resolves.toEqual({
       id: 'mission-1',
@@ -263,12 +262,30 @@ describe('mission archive IPC containment [DON-248]', () => {
       snapshot_path: snapshotPath,
       snapshot_database_identity: { dev: 1, ino: 1, sizeBytes: 1 },
       snapshot_database_sha256: 'a'.repeat(64),
-      admin_name: 'Duty Admin',
       reason: 'Correct a recorded clue.',
       signal: expect.any(AbortSignal),
     })
     await expect(import('node:fs/promises').then(({ stat }) => stat(stagingDirectory)))
       .rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('checks the review session before asking two admins, and copies nothing out until they approve [DON-220]', async () => {
+    const beginCorrectionSnapshotUse = vi.fn()
+    const assertCorrectionSession = vi.fn().mockImplementationOnce(() => { throw new Error('synthetic session mismatch') })
+    const assertUnlockApproved = vi.fn().mockRejectedValue(new Error('synthetic approval needed'))
+    const { handlers } = createMainHarness({
+      archiveReviewSessionManager: { hasReviewActivity: vi.fn(() => true), acquireCleanupLease: vi.fn(), assertCorrectionSession, beginCorrectionSnapshotUse },
+    }, { assertUnlockApproved })
+    const sessionId = '44444444-4444-4444-8444-444444444444'
+    const restore = () => handlers.get(CHANNELS.restoreMissionForCorrection)?.({ sender: createSender(8) }, {
+      mission_id: 'mission-1', archiveId: 'archive-1', operationId: OPERATION_ID, sessionId, reason: 'Synthetic.',
+    })
+    await expect(restore()).rejects.toThrow()
+    expect(assertCorrectionSession).toHaveBeenCalledWith({ senderId: 8, sessionId, operationId: OPERATION_ID, archiveId: 'archive-1' })
+    expect(assertUnlockApproved).not.toHaveBeenCalled()
+    await expect(restore()).rejects.toThrow()
+    expect(assertUnlockApproved).toHaveBeenCalledWith('mission-1', 'archive-1')
+    expect(beginCorrectionSnapshotUse).not.toHaveBeenCalled()
   })
 
   it('cancels a sender-owned correction restore while the mission store is still running', async () => {
@@ -298,7 +315,6 @@ describe('mission archive IPC containment [DON-248]', () => {
       archiveId: 'archive-1',
       operationId: OPERATION_ID,
       sessionId: '44444444-4444-4444-8444-444444444444',
-      admin_name: 'Duty Admin',
       reason: 'Correct a recorded clue.',
     })
 
@@ -352,7 +368,6 @@ describe('mission archive IPC containment [DON-248]', () => {
       archiveId: 'archive-1',
       operationId: OPERATION_ID,
       sessionId: '44444444-4444-4444-8444-444444444444',
-      admin_name: 'Duty Admin',
       reason: 'Correct a recorded clue.',
     })
 
@@ -381,7 +396,7 @@ describe('mission archive IPC containment [DON-248]', () => {
     })
     const result = handlers.get(CHANNELS.restoreMissionForCorrection)?.({ sender: createSender(8) }, {
       mission_id: 'mission-1', archiveId: 'archive-1', operationId: OPERATION_ID,
-      sessionId: '44444444-4444-4444-8444-444444444444', admin_name: 'Duty Admin', reason: 'Correct clue.',
+      sessionId: '44444444-4444-4444-8444-444444444444', reason: 'Correct clue.',
     })
     await expect(result).rejects.toMatchObject({ code: 'ARCHIVE_REHYDRATE_FAILED' })
     await expect(result).rejects.not.toThrow('/private/operator-secret')
@@ -413,7 +428,6 @@ describe('mission archive IPC containment [DON-248]', () => {
         archiveId: 'archive-1',
         operationId: OPERATION_ID,
         sessionId: '44444444-4444-4444-8444-444444444444',
-        admin_name: 'Duty Admin',
         reason: 'Correct a recorded clue.',
       })).resolves.toEqual({
         id: 'mission-1',
@@ -470,7 +484,6 @@ describe('mission archive IPC containment [DON-248]', () => {
         archiveId: 'archive-1',
         operationId: OPERATION_ID,
         sessionId: '44444444-4444-4444-8444-444444444444',
-        admin_name: 'Duty Admin',
         reason: 'Keep the operator on the durable custody fence.',
       })).resolves.toEqual({
         id: 'mission-1',
@@ -528,7 +541,6 @@ describe('mission archive IPC containment [DON-248]', () => {
         archiveId: 'archive-1',
         operationId: OPERATION_ID,
         sessionId: '44444444-4444-4444-8444-444444444444',
-        admin_name: 'Duty Admin',
         reason: 'Treat a committed worker exit without residue as complete.',
       })).resolves.toEqual({
         id: 'mission-1',
@@ -583,7 +595,6 @@ describe('mission archive IPC containment [DON-248]', () => {
         archiveId: 'archive-1',
         operationId: OPERATION_ID,
         sessionId: '44444444-4444-4444-8444-444444444444',
-        admin_name: 'Duty Admin',
         reason: 'Reject a different correction operation.',
       })).rejects.toMatchObject({ code: 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED' })
       expect(missionStore.getCommittedArchiveCorrection).toHaveBeenCalledWith({
@@ -602,9 +613,34 @@ describe('mission archive IPC containment [DON-248]', () => {
 
     await expect(handlers.get(CHANNELS.unlockFinalizedMission)?.(event, {
       mission_id: 'mission-1',
-      admin_name: 'Duty Admin',
       reason: 'x'.repeat(4_001),
     })).rejects.toThrow(/reason/iu)
+    expect(missionStore.unlockFinalizedMission).not.toHaveBeenCalled()
+  })
+
+  it('accepts no name as authority from the window [DON-220]', async () => {
+    const { handlers, missionStore } = createMainHarness()
+    await expect(handlers.get(CHANNELS.unlockFinalizedMission)?.({ sender: createSender(8) }, {
+      mission_id: 'mission-1', admin_name: 'Duty Admin', reason: 'Correct a clue.',
+    })).rejects.toThrow(/unknown fields/u)
+    expect(missionStore.unlockFinalizedMission).not.toHaveBeenCalled()
+  })
+
+  it('asks for two admins before the archive is touched, and says so [DON-220]', async () => {
+    const beginCorrectionSnapshotUse = vi.fn()
+    const refusal = Object.assign(new Error('Two admins must approve reopening this search.'), { code: 'CLOSED_EDIT_APPROVAL_REQUIRED' })
+    const { handlers, missionStore } = createMainHarness({
+      archiveReviewSessionManager: { hasReviewActivity: vi.fn(() => true), acquireCleanupLease: vi.fn(), beginCorrectionSnapshotUse },
+    }, { assertUnlockApproved: vi.fn().mockRejectedValue(refusal) })
+    const request = {
+      mission_id: 'mission-1', archiveId: 'archive-1', operationId: OPERATION_ID,
+      sessionId: '44444444-4444-4444-8444-444444444444', reason: 'Correct a clue.',
+    }
+    // The second attempt shows that the first left nothing in use.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(handlers.get(CHANNELS.restoreMissionForCorrection)?.({ sender: createSender(8) }, request)).rejects.toBe(refusal)
+    }
+    expect(beginCorrectionSnapshotUse).not.toHaveBeenCalled()
     expect(missionStore.unlockFinalizedMission).not.toHaveBeenCalled()
   })
 
@@ -623,7 +659,6 @@ describe('mission archive IPC containment [DON-248]', () => {
       archiveId: 'archive-1',
       operationId: OPERATION_ID,
       sessionId: '44444444-4444-4444-8444-444444444444',
-      admin_name: 'Duty Admin',
       reason: 'x'.repeat(64 * 1024 * 1024),
     })).rejects.toMatchObject({ code: 'ARCHIVE_IPC_INVALID_INPUT' })
     await expect(handlers.get(CHANNELS.restoreMissionForCorrection)?.(event, {
@@ -631,7 +666,6 @@ describe('mission archive IPC containment [DON-248]', () => {
       archiveId: 'archive-1',
       operationId: OPERATION_ID,
       sessionId: '44444444-4444-4444-8444-444444444444',
-      admin_name: 'Duty Admin',
       reason: 'Correct a clue.',
       unknown: true,
     })).rejects.toMatchObject({ code: 'ARCHIVE_IPC_INVALID_INPUT' })
