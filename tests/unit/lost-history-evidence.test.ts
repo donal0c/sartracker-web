@@ -267,6 +267,11 @@ describe('what a permission to finish without lost history rests on [DON-220]', 
       const signed = (await checker.check(question)).evidence
       answer = (input) => new URL(input).searchParams.get('deviceId') === '5' ? new Response('[]') : working(input)
       expect((await checker.check(question, signed)).ready).toBe(false)
+      // An empty answer is signed only once it, too, has been the same for long enough.
+      expect((await checker.check(question)).blocked).toMatch(/So far: 1\./u)
+      clock += 8 * MINUTE
+      await checker.check(question)
+      clock += 8 * MINUTE
       const empty = (await checker.check(question)).evidence
       expect((await checker.check(question, empty)).ready).toBe(true)
     })
@@ -286,19 +291,15 @@ describe('what a permission to finish without lost history rests on [DON-220]', 
       expect((await confirm()).ready).toBe(false)
     })
 
-    it('leaves a position at the very edge of a period to the server, but not one it gave for the same edge', async () => {
-      // This server leaves the end of a period out.
-      const open = (input: string) => JSON.stringify((JSON.parse(goodReply(input, ROSTER, START)) as { fixTime: string }[])
-        .filter(({ fixTime }) => Date.parse(fixTime) < Date.parse(new URL(input).searchParams.get('to')!)))
-      answer = (input) => new URL(input).searchParams.get('deviceId') === '6' ? new Response(open(input)) : working(input)
-      await permit()
-      hear(part('6', 0, 2), 200, open(url(part('6', 0, 2))))
-      expect(allowed()).toBe(true)
-      // This one put it in, and then no longer does.
-      answer = working
-      await permit()
-      hear(part('6', 4, 5), 200, open(url(part('6', 4, 5))))
-      expect(allowed()).toBe(false)
+    it('ends when a position at the very edge of a period is missing, whichever period it was given for', async () => {
+      const without = (route: string, hour: number) => JSON.stringify((JSON.parse(good(route)) as { fixTime: string }[]).filter(({ fixTime }) => fixTime !== at(hour)))
+      for (const [route, hour] of [[part('6', 4, 5), 5], [part('6', 5, 6), 5], [part('6', -1, 0), 0], [part('6', 1, 5 / 3), 5 / 3], [part('6', 5 / 3, 2), 5 / 3]] as const) {
+        await permit()
+        hear(route, 200)
+        expect(allowed(), route).toBe(true)
+        hear(route, 200, without(route, hour))
+        expect(allowed(), route).toBe(false)
+      }
     })
 
     it('ends when more is said during one check than it can remember', async () => {

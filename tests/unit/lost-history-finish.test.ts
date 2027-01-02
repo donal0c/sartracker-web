@@ -106,6 +106,8 @@ describe('finishing with tracker history that is gone for good [DON-220]', () =>
     const done = await ask({ action: 'confirm', ticket: begun.ticket, recoveryCode: begun.recoveryCode })
     ids[who] = done.admins.find((admin) => admin.adminName === `Admin ${who}`)!.adminId
   }
+  /** One position clear of the edges, so that two questions side by side never contradict each other. */
+  const inside = (deviceId: string, start: string) => fix(deviceId, new Date(Date.parse(start) + MINUTE).toISOString())
   const sql = <T>(task: (db: InstanceType<typeof Database>) => T): T => {
     const db = new Database(path.join(directory, 'mission-store.sqlite'))
     try { return task(db) } finally { db.close() }
@@ -440,10 +442,10 @@ describe('finishing with tracker history that is gone for good [DON-220]', () =>
       ['a position marked invalid', { valid: false }],
       ['no position id', { id: null }],
     ])('does not accept %s as working history', async (_name, change) => {
-      history = (deviceId, start) => deviceId === '5' ? [400] : [200, [{ ...fix('6', start), ...change }]]
+      history = (deviceId, start) => deviceId === '5' ? [400] : [200, [{ ...inside('6', start), ...change }]]
       await exhaust()
       expect(await check()).toMatchObject({ ready: false, blocked: expect.stringMatching(/No other tracker that was asked has a usable position/u) })
-      history = (deviceId, start) => deviceId === '5' ? [400] : [200, [{ ...fix('6', start), ...change }, fix('6', start)]]
+      history = (deviceId, start) => deviceId === '5' ? [400] : [200, [{ ...inside('6', start), ...change }, inside('6', start)]]
       await exhaust()
       expect(await check()).toMatchObject({ ready: true })
     })
@@ -484,7 +486,7 @@ describe('finishing with tracker history that is gone for good [DON-220]', () =>
     })
 
     it('accepts real history for the comparison tracker', async () => {
-      history = (deviceId, start) => deviceId === '5' ? [400] : [200, [fix('6', start)]]
+      history = (deviceId, start) => deviceId === '5' ? [400] : [200, [inside('6', start)]]
       await exhaust()
       expect(await check()).toMatchObject({ ready: true })
     })
@@ -598,6 +600,7 @@ describe('finishing with tracker history that is gone for good [DON-220]', () =>
         ['the second part of the missing period loads', () => note(part('5', 2, 4), 200)],
         ['a few minutes inside the missing period load', () => note(part('5', 3, 3.1), 200)],
         ['a wider period around the missing one loads', () => note(part('5', -1, 9), 200)],
+        ['the time right up to the missing period loads', () => note(part('5', -2, 0), 200)],
         ['the missing tracker answers with no readable end', () => note(`/api/positions?deviceId=5&from=${at(3)}`, 200)],
         ['the computer sleeps or locks', () => authority.revokeAll()],
         ['the page reloads', () => { window.emit('did-start-navigation', { isMainFrame: true }) }],
@@ -668,7 +671,7 @@ describe('finishing with tracker history that is gone for good [DON-220]', () =>
           note('/api/devices', 200); note('/api/positions', 200); note('/api/groups', 200); note(part('6', 0, 2), 200); note(part('7', 4, 6), 200)
         }],
         ['the missing tracker is refused again, for any time', () => { note(part('5', 0, 2), 400); note(part('5', 2, 4), 404); note(part('5', 6, 7), 400) }],
-        ['the missing tracker answers only for another time', () => { note(part('5', -2, 0), 200); note(part('5', 6, 7), 200) }],
+        ['the missing tracker answers only for another time', () => { note(part('5', -2, -0.01), 200); note(part('5', 6, 7), 200) }],
         ['the account may not see groups', () => { note('/api/groups', 403); note('/api/groups', 404) }],
         ['another window reloads', () => { void ask({ action: 'status' }, Object.assign(new EventEmitter(), { id: 2, isDestroyed: () => false })) }],
       ])('still finishes when %s', async (_name, happens) => {
@@ -716,6 +719,45 @@ describe('finishing with tracker history that is gone for good [DON-220]', () =>
       // Undisturbed, it still goes through.
       await sign()
       expect(await confirmAndFinish()).toMatchObject({ status: 'finished' })
+    })
+
+    describe('for a tracker this search has no record of', () => {
+      const forget = () => sql((db) => db.prepare("DELETE FROM devices WHERE device_id = '5'").run())
+      const sign = async () => { await exhaust(); expect(await signOff()).toMatchObject({ code: 'done' }) }
+      const stays = async (finishing: Promise<unknown>) => {
+        await expect(finishing).rejects.toThrow(/Not finished/u)
+        expect((await store.getMission!(missionId)).status).toBe('active')
+        expect(await events('mission_finished_with_lost_history')).toEqual([])
+      }
+      const finishWhile = (happens: () => unknown) => authority.run(window, 'finishMission', [missionId, LOST], async () => { await happens(); return store.finishMission!(missionId, LOST) })
+
+      it('refuses when everything was refused and the second half is then empty', async () => {
+        forget()
+        await sign()
+        const late = new Date(Date.parse(from) + 2.5 * 60 * MINUTE).toISOString()
+        history = (deviceId, _start, end) => deviceId === '6' ? [200, WORKING] : end > late ? [200, []] : [400]
+        expect(await confirm()).toMatchObject({ code: 'not_lost' })
+        await stays(finish(LOST))
+      })
+
+      it('refuses when it was empty and any of it is refused just before the record is written', async () => {
+        forget()
+        history = (deviceId) => deviceId === '6' ? [200, WORKING] : [200, []]
+        await sign()
+        expect(await confirm()).toMatchObject({ code: 'done' })
+        const middle = new Date(Date.parse(from) + 3 * 60 * MINUTE).toISOString()
+        await stays(finishWhile(() => hear(`http://synthetic.invalid/api/positions?deviceId=5&from=${middle}&to=${to}`, 400)))
+        await sign()
+        expect(await confirmAndFinish()).toMatchObject({ status: 'finished' })
+        expect((await events('mission_finished_with_lost_history'))[0]!.gaps).toMatchObject([{ device_name: null, server_answer: 'none' }])
+      })
+
+      it('refuses when the search gets a record of it after the last check, because its history can then be saved', async () => {
+        forget()
+        await sign()
+        expect(await confirm()).toMatchObject({ code: 'done' })
+        await stays(finishWhile(() => store.upsertDevice!({ mission_id: missionId, device_id: '5', name: 'Aoife’s tracker', color: '#ff0000', last_seen: null, status: 'offline' })))
+      })
     })
 
     it.each<[string, () => void]>([

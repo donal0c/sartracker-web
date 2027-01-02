@@ -45,7 +45,7 @@ const SUBJECTS = { positions: POSITIONS, roster: ROSTER }
  * }} options
  */
 function createLostHistoryCheck({ readConnection, fetchFn = (...request) => fetch(...request), monotonic = () => performance.now(), now = () => new Date() }) {
-  // Refusals so far, by tracker and start of the missing period. Kept in memory:
+  // Refusals so far, by tracker and start of the missing period, or how often it was said to be empty. Kept in memory:
   // after a restart the server has to be asked again.
   const ledger = new Map()
   // Counts what happened, in order. Two things can share one reading of the clock.
@@ -78,12 +78,13 @@ function createLostHistoryCheck({ readConnection, fetchFn = (...request) => fetc
     const request = describeTrackingRequest(url)
     const isRefusal = REFUSED.has(status)
     // Taken at its word before the rest arrives, because history that may be back must stop Finish at once.
-    if (request.kind === 'history' && status >= 200 && status < 300) gave(request)
+    if (request.kind === 'history' && status >= 200 && status < 300) unsettle(request)
     if (status === 200 && text === undefined) return
     if (isRefusal && SUBJECTS[request.kind] !== undefined) refused(SUBJECTS[request.kind])
     if (isRefusal && request.kind === 'history') {
       refused(request.deviceId)
-      count(request.deviceId, request.from)
+      unsettle(request, 'refused')
+      count(request.deviceId, request.from, 'refused')
       if (lost.has(request.deviceId)) return
     }
     // An account may be kept from groups, and an older server may not have them.
@@ -126,31 +127,36 @@ function createLostHistoryCheck({ readConnection, fetchFn = (...request) => fetc
     if (doubts.get(subject) === null) doubts.set(subject, step)
   }
 
-  /** Notes that the server may have given this part of one tracker's history, whatever it held. */
-  function gave({ deviceId, from, to }) {
+  /**
+   * Hears one answer about a period of one tracker. Every remembered answer that
+   * it touches, even at one shared edge, and that is not the same one, no longer
+   * holds. Without an `answer`, the server may have given history, which is the
+   * same as nothing that is remembered.
+   */
+  function unsettle({ deviceId, from, to }, answer) {
     step += 1
     for (const [key, entry] of ledger) {
-      if (entry.deviceId !== deviceId || to <= entry.from) continue
+      if (entry.deviceId !== deviceId || to < entry.from || entry.answer === answer) continue
       if (from <= entry.from) {
         ledger.delete(key)
         changedItsMind = step
       } else {
         // Later than where the missing period starts. Only the period itself says whether it is inside.
-        entry.answeredFrom = Math.min(entry.answeredFrom, from)
+        entry.changedFrom = Math.min(entry.changedFrom, from)
       }
     }
   }
 
-  /** True when the server has given any of this missing period since it was first refused. */
-  function cameBack(gap, entry) {
-    return entry.answeredFrom < Date.parse(gap.missingTo)
+  /** True when the server has answered differently about any of this missing period since this answer was first given. */
+  function hasChanged(gap, entry) {
+    return entry.changedFrom <= Date.parse(gap.missingTo)
   }
 
   /** Drops refusals from before the server changed its answer about anything. True when there were any. */
   function forgetDoubtful(missing) {
     const entries = missing.map((gap) => [gap, ledgerKey(gap.deviceId, gap.missingFrom)])
       .map(([gap, key]) => ({ gap, key, entry: ledger.get(key) })).filter(({ entry }) => entry !== undefined)
-    if (entries.some(({ gap, entry }) => cameBack(gap, entry))) changedItsMind = step += 1
+    if (entries.some(({ gap, entry }) => hasChanged(gap, entry))) changedItsMind = step += 1
     const until = Math.max(changedItsMind, ...[...doubts].map(([subject, at]) => lost.has(subject) ? 0 : at ?? 0))
     const old = entries.filter(({ entry }) => entry.step <= until)
     for (const { key } of old) ledger.delete(key)
@@ -162,14 +168,14 @@ function createLostHistoryCheck({ readConnection, fetchFn = (...request) => fetc
     doubts.clear()
   }
 
-  function count(deviceId, from) {
+  function count(deviceId, from, answer) {
     const key = `${deviceId}|${from}`
     const at = monotonic()
     const entry = ledger.get(key)
     if (entry === undefined) {
       if (ledger.size >= MAX_LEDGER) ledger.delete(ledger.keys().next().value)
       step += 1
-      const created = { deviceId, from, answeredFrom: Infinity, step, tries: 1, first: at, last: at, firstAt: now().toISOString() }
+      const created = { deviceId, from, answer, changedFrom: Infinity, step, tries: 1, first: at, last: at, firstAt: now().toISOString() }
       ledger.set(key, created)
       return created
     }
@@ -260,9 +266,9 @@ function createLostHistoryCheck({ readConnection, fetchFn = (...request) => fetc
         refused(deviceId)
         return { fault: 'The server refuses history for other trackers too. That is a server problem, not one lost tracker.' }
       }
-      if (reply.status !== 200) return { fault: describeProblem(reply.status) }
       const asked = { kind: 'history', deviceId, from: Date.parse(period.from), to: Date.parse(period.to) }
-      gave(asked)
+      if (reply.began) unsettle(asked)
+      if (reply.status !== 200) return { fault: describeProblem(reply.status) }
       const fact = readFact(asked, reply.body)
       remember(fact)
       if (fact.times.size > 0 || reply.body.length === 0) worked(deviceId)
@@ -294,33 +300,41 @@ function createLostHistoryCheck({ readConnection, fetchFn = (...request) => fetc
 
     const recorded = new Set(trackers.map((tracker) => tracker.device_id))
     const found = []
+    // One answer for each lost tracker. Two may be the moment at which it comes back.
+    const answers = new Map()
     let pieces = 0
     for (const gap of missing) {
       const who = `${gap.deviceName ?? 'Device'} (${gap.deviceId})`
       const periods = splitPeriod(gap.missingFrom, gap.missingTo)
       pieces += periods.length
       if (pieces > MAX_PIECES) return blocked('Too much history is missing to check this way. Contact SAR Tracker support.')
-      let answer = null
+      const whole = { deviceId: gap.deviceId, from: Date.parse(gap.missingFrom), to: Date.parse(gap.missingTo) }
       for (const period of periods) {
         const reply = await request('/api/positions', { deviceId: gap.deviceId, ...period })
         // An empty answer finishes an ordinary download. One that cannot be saved,
         // because the search has no record of the tracker, would wait for ever.
         const none = reply.status === 200 && reply.body.length === 0 && !recorded.has(gap.deviceId)
         if (reply.status === 200 && !none) {
-          gave({ deviceId: gap.deviceId, from: Date.parse(gap.missingFrom), to: Date.parse(gap.missingTo) })
+          unsettle(whole)
           return blocked(recorded.has(gap.deviceId)
             ? `The server now answers for ${who}. Press Try again and let the tracks load.`
             : `The server still has tracks for ${who}. Add them to this search again while the tracker is reporting.`)
         }
-        // It answered with something unreadable, so it may hold the history after all.
-        if (reply.began) gave({ deviceId: gap.deviceId, from: Date.parse(gap.missingFrom), to: Date.parse(gap.missingTo) })
+        // It gave something else or unreadable, so it may hold the history after all.
+        if (reply.began && !none) unsettle(whole)
         if (!none && !REFUSED.has(reply.status)) return blocked(`${who}: ${describeProblem(reply.status)}`)
+        const answer = none ? 'none' : 'refused'
+        unsettle({ deviceId: gap.deviceId, from: Date.parse(period.from), to: Date.parse(period.to) }, answer)
+        if ((answers.get(gap.deviceId) ?? answer) !== answer) {
+          unsettle(whole)
+          return blocked(`The server refuses some of the missing history of ${who} and answers for the rest, so its answer may be changing. Wait, then check again.`)
+        }
+        answers.set(gap.deviceId, answer)
         const fault = await compare(period)
         if (fault !== null) return blocked(fault)
-        answer = none && answer !== 'refused' ? 'none' : 'refused'
       }
-      if (answer === null) return blocked(`The tracks for ${who} are about to finish loading. Press Try again.`)
-      found.push({ ...gap, answer, listed: names.has(gap.deviceId) })
+      if (periods.length === 0) return blocked(`The tracks for ${who} are about to finish loading. Press Try again.`)
+      found.push({ ...gap, answer: answers.get(gap.deviceId), listed: names.has(gap.deviceId) })
     }
 
     // Every other tracker that was refused has to work again before refusals count.
@@ -339,7 +353,7 @@ function createLostHistoryCheck({ readConnection, fetchFn = (...request) => fetc
     // Nothing below waits, so ordinary tracking cannot be told anything else in between.
     const restarted = forgetDoubtful(missing)
     const gaps = found.map((gap) => {
-      const entry = count(gap.deviceId, Date.parse(gap.missingFrom))
+      const entry = count(gap.deviceId, Date.parse(gap.missingFrom), gap.answer)
       return { ...gap, entry, tries: entry.tries, firstAt: entry.firstAt }
     })
 
@@ -353,10 +367,8 @@ function createLostHistoryCheck({ readConnection, fetchFn = (...request) => fetc
     const relied = {
       witnesses: [...before?.witnesses ?? [], ...witnesses],
       names: new Map([...before?.names ?? [], ...[...comparedWith, ...lost, ...matched].map((id) => [id, names.get(id)])]),
-      answers: new Map(gaps.map((gap) => [`${gap.windowFrom}|${ledgerKey(gap.deviceId, gap.missingFrom)}`, gap.answer])),
     }
     const isSteady = facts.every((fact) => agrees(fact, before) && agrees(fact, relied))
-      && [...before?.answers ?? []].every(([key, answer]) => relied.answers.get(key) === answer)
     if (generation !== started || !isSteady) return blocked(CHANGED)
     // Together, so that no reply in between is held against a check that is already over.
     granted = { ...relied, generation, until: monotonic() + GRANTED_MS }
@@ -367,16 +379,18 @@ function createLostHistoryCheck({ readConnection, fetchFn = (...request) => fetc
   /**
    * False once there has been another check or anything that is not proof, the
    * settings were saved, the computer slept, too long has passed, or the server
-   * may have given any part of these periods.
+   * has answered differently about any part of these periods.
    */
   function isCurrent(evidence) {
     return isGranted() && evidence.generation === generation
-      && evidence.gaps.every((gap) => ledger.get(ledgerKey(gap.deviceId, gap.missingFrom)) === gap.entry && !cameBack(gap, gap.entry))
+      && evidence.gaps.every((gap) => ledger.get(ledgerKey(gap.deviceId, gap.missingFrom)) === gap.entry && !hasChanged(gap, gap.entry))
   }
 
   async function send(connection, path, params, overall) {
     const url = new URL(`${connection.baseUrl.replace(/\/+$/u, '')}${path}`)
     for (const [key, value] of Object.entries(params ?? {})) url.searchParams.set(key, value)
+    // Once it starts to give something, the server may hold what was asked for, even if the rest never comes.
+    let began = false
     try {
       const response = await fetchFromSameServer(fetchFn, url.href, {
         headers: {
@@ -387,15 +401,16 @@ function createLostHistoryCheck({ readConnection, fetchFn = (...request) => fetc
         },
         signal: AbortSignal.any([overall, AbortSignal.timeout(REQUEST_MS)]),
       })
+      began = response.status >= 200 && response.status < 300
       if (response.status !== 200) {
         await response.body?.cancel().catch(() => undefined)
-        return { status: response.status }
+        return { status: response.status, began }
       }
       // Success means exactly what was asked for. A login page or a cut-off reply is a fault.
       const body = parseTrackingReply(await readStart(response, MAX_REPLY_BYTES))
-      return answersRequest(describeTrackingRequest(url.href), body) ? { status: 200, body } : { status: 0, began: true }
+      return answersRequest(describeTrackingRequest(url.href), body) ? { status: 200, body, began } : { status: 0, began }
     } catch {
-      return { status: 0 }
+      return { status: 0, began }
     }
   }
 
@@ -439,9 +454,7 @@ function agrees(fact, relied) {
   return relied.witnesses.every((witness) => {
     if (witness.deviceId !== fact.deviceId || witness.to < fact.from || witness.from > fact.to) return true
     for (const at of witness.times) {
-      // Whether a position at the very end is part of a period is the server's choice, seen only in the same end.
-      const isInside = at >= fact.from && (at < fact.to || (at === fact.to && witness.to === fact.to))
-      if (isInside && !fact.times.has(at)) return false
+      if (at >= fact.from && at <= fact.to && !fact.times.has(at)) return false
     }
     return true
   })

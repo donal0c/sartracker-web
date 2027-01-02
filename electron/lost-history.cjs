@@ -26,10 +26,14 @@ function readMissingHistory(db, missionId) {
     ORDER BY checkpoint.traccar_device_id, checkpoint.window_from`).all(missionId)
 }
 
-/** Identifies exactly these missing periods, so that a sign-off cannot cover any others. */
+/**
+ * Identifies exactly these missing periods, so that a sign-off cannot cover any
+ * others. Once the search has a record of a tracker, its history can be saved,
+ * so that is another question too.
+ */
 function stampMissingHistory(missing) {
-  return createHash('sha256').update(JSON.stringify(missing.map(({ deviceId, windowFrom, missingFrom, missingTo }) =>
-    [deviceId, windowFrom, missingFrom, missingTo]))).digest('hex')
+  return createHash('sha256').update(JSON.stringify(missing.map(({ deviceId, deviceName, windowFrom, missingFrom, missingTo }) =>
+    [deviceId, deviceName !== null, windowFrom, missingFrom, missingTo]))).digest('hex')
 }
 
 /**
