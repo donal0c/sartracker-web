@@ -18,6 +18,7 @@ import { LayerFilterPanel } from '../layer-filter-panel'
 import { MissionControlPanel } from '../mission-control-panel'
 import { usePeopleRows } from '../../features/workspace/use-people-rows'
 import { ExceptionsOnMap } from './exceptions-on-map'
+import { useCrampedWindow } from './map-warning-row'
 import { PeoplePanel } from './people-panel'
 import { PersonCard } from './person-card'
 import { SectionBodyOpenContext } from '../section-body-open'
@@ -39,7 +40,7 @@ export function useWorkspacePanels(input: {
   readonly onDecisionOpenChange: (open: boolean) => void
   readonly decisionOpen: boolean
   readonly actionError: string | null
-}): { readonly top: ReactNode; readonly alarm: ReactNode; readonly side: ReactNode; readonly overMap: ReactNode; readonly slotSide: 'left' | 'right' } {
+}): { readonly top: ReactNode; readonly alarm: ReactNode; readonly side: ReactNode; readonly overMap: ReactNode; readonly slotSide: 'left' | 'right'; readonly mapWarningRow: HTMLElement | null } {
   const { arrangement, decisionOpen, actionError } = input
   const side = panelSide(arrangement)
   const phase = useMissionStore((state) => state.phase)
@@ -117,6 +118,9 @@ export function useWorkspacePanels(input: {
     ? (temporary === 'mission' ? null : temporary ?? setupPanel)
     : missionForced ? 'mission' : temporary ?? base
   const missionVisible = isSetup ? setupCardOpen || setupHideBlockedReason !== null : visible === 'mission'
+  // On a cramped window the open card holds the map warnings in a row of its own, so they cover nothing.
+  const crampedCard = useCrampedWindow() && isSetup && missionVisible
+  const [cardWarningRow, setCardWarningRow] = useState<HTMLElement | null>(null)
   const openMission = useCallback(() => setTemporary('mission'), [])
   const showBase = (panel: BasePanel) => {
     setTemporary(null)
@@ -190,6 +194,8 @@ export function useWorkspacePanels(input: {
     <aside
       className={`ws-side ws-side-${side}`}
       data-empty={visible === null ? 'true' : 'false'}
+      // The map warnings go beside the open mission card, or into it, so neither covers the other (index.css).
+      data-mission-card={crampedCard ? 'cramped' : isSetup && missionVisible ? 'open' : undefined}
       data-testid="ws-side"
     >
       {visible === 'people' ? <PeoplePanel onClose={closeBase} onOpenMission={openMission} people={people} /> : null}
@@ -213,6 +219,7 @@ export function useWorkspacePanels(input: {
         data-testid="ws-mission-host"
         style={missionVisible ? undefined : { display: 'none' }}
       >
+        <div className="ws-mission-body">
         <button
           className="ws-close ws-mission-close"
           data-testid="ws-mission-close"
@@ -232,6 +239,8 @@ export function useWorkspacePanels(input: {
             variant="simplified"
           />
         </SectionBodyOpenContext.Provider>
+        </div>
+        <div className="ws-mission-warnings" data-testid="ws-mission-warnings" ref={setCardWarningRow} />
       </div>
     </aside>
   )
@@ -247,5 +256,5 @@ export function useWorkspacePanels(input: {
   // Drawn across the top of the map, never above the side panel, so nothing moves under the pointer.
   const alarm = <TrackingAlarm headline={headline} onOpenTracking={openTrackingAdvice} decisionOpen={decisionOpen} />
 
-  return { top, alarm, side: panel, overMap, slotSide: side }
+  return { top, alarm, side: panel, overMap, slotSide: side, mapWarningRow: crampedCard ? cardWarningRow : null }
 }

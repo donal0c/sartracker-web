@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import type { Map as MapLibreMap } from 'maplibre-gl'
 import { DEFAULT_APP_SETTINGS } from '../../src/features/settings/settings-types'
 import { openMissionPanel, openMissionReview } from './helpers/workspace-panels'
@@ -125,6 +125,71 @@ test('Discovery drops the grid after decode failure or removal and recovers on r
   })
   await expect(grid).toHaveCount(0)
   await expect(page.getByTestId('irish-grid-status')).toContainText('unconfirmed')
+})
+
+/** Opening or closing the mission card moves the map warning without resizing it. */
+test.describe('grid labels when the mission card moves the map warning', () => {
+  test.use({viewport: {width: 1440, height: 900}})
+  const labels = (page: Page) => page.getByTestId('irish-grid').locator('text').evaluateAll(all => all
+    .map(el => `${el.textContent} ${Math.round(Number(el.getAttribute('x')))},${Math.round(Number(el.getAttribute('y')))}`))
+  const underWarning = (page: Page) => page.evaluate(() => {
+    const warning = document.querySelector('[data-testid="map-degraded-alert"]')!.getBoundingClientRect()
+    const all = [...document.querySelectorAll('[data-testid="irish-grid"] text')]
+    if (warning.width === 0 || all.length === 0) return ['nothing to compare']
+    return all.filter(label => {
+      const box = label.getBoundingClientRect()
+      return box.left < warning.right && box.right > warning.left && box.top < warning.bottom && box.bottom > warning.top
+    }).map(label => label.textContent)
+  })
+  const warningBox = async (page: Page) => (await page.getByTestId('map-degraded-alert').boundingBox())!
+
+  /** Lines about 40px apart at the left edge, so one always ends where the warning goes. */
+  async function closeCardOverCloseLines(page: Page) {
+    await page.getByTestId('ws-mission-close').click()
+    await expect(page.getByTestId('ws-mission-host')).toBeHidden()
+    await page.evaluate(() => (window as GridWindow).__SARTRACKER_MAP__.jumpTo({center: [-9.7478, 51.9956], zoom: 11.1, bearing: 0, pitch: 0}))
+    await expect(page.getByTestId('irish-grid')).toBeVisible()
+    await expect(page.getByTestId('map-offline-warning')).toBeVisible()
+  }
+
+  test('opening the card moves labels out from under the warning', async ({page}, testInfo) => {
+    await closeCardOverCloseLines(page)
+    await expect.poll(() => underWarning(page)).toEqual([])
+    const before = await warningBox(page)
+    await page.evaluate(() => {
+      const count = window as unknown as {gridDraws: number}
+      count.gridDraws = 0
+      new MutationObserver(records => {
+        for (const node of records.flatMap(record => [...record.addedNodes])) {
+          if (node instanceof SVGElement && node.dataset.testid === 'irish-grid') count.gridDraws++
+        }
+      }).observe((window as GridWindow).__SARTRACKER_MAP__.getCanvasContainer(), {childList: true})
+    })
+    await openMissionPanel(page)
+    const after = await warningBox(page)
+    expect([after.width, after.height]).toEqual([before.width, before.height])
+    expect(after.x).toBeLessThan(before.x)
+    await expect.poll(() => underWarning(page)).toEqual([])
+    // Opening the card costs one redraw, and none follow while nothing else moves.
+    await page.waitForTimeout(500)
+    expect(await page.evaluate(() => (window as unknown as {gridDraws: number}).gridDraws)).toBe(1)
+    await page.screenshot({path: testInfo.outputPath('card-open.png')})
+  })
+
+  test('closing the card puts labels back at the edge the warning left', async ({page}) => {
+    await closeCardOverCloseLines(page)
+    const closed = await labels(page)
+    await openMissionPanel(page)
+    // A full redraw with the card open, so this test does not rely on the opening one.
+    await page.evaluate(async () => {
+      const {useIrishGrid} = await import('/src/features/map/irish-grid-display.ts')
+      useIrishGrid.setState({enabled: false})
+      useIrishGrid.setState({enabled: true})
+    })
+    await expect.poll(() => labels(page)).not.toEqual(closed)
+    await page.getByTestId('ws-mission-close').click()
+    await expect.poll(() => labels(page)).toEqual(closed)
+  })
 })
 
 test('a failed Discovery style cannot reuse a previous online grid notice [DON-346]', async ({page}) => {

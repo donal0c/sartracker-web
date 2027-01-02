@@ -122,6 +122,10 @@ export function watchIrishGrid(map: MapLibreMap, report: (message: string) => vo
     // The tracking exception shortcuts mount alongside the live map shell.
     if (host.parentElement?.parentElement?.classList.contains('ws-map-area')) {
       changes.observe(host.parentElement, {childList: true})
+      // Opening or closing the mission card moves the map warnings without resizing them. Observing the
+      // controls afresh reports their boxes once, so the labels are placed again exactly once.
+      const side = host.closest('.ws-row')?.querySelector('.ws-side')
+      if (side) changes.observe(side, {attributes: true, attributeFilter: ['data-mission-card']})
     }
     observeControls()
   }

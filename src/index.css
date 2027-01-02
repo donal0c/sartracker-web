@@ -995,8 +995,59 @@ body {
   [data-panel-arrangement] [data-testid='drawing-toolbar'] { max-width: calc(100% - 5rem); }
 }
 
+/* The mission card is centred on the window, not the map, so a side panel pushes the map warnings into it, where they
+   took the clicks meant for Archive & Lock. While the card is open the warnings keep to the space beside it, on the side
+   away from the panel, and the GPX notice keeps to its side: all stay readable and clickable. */
+[data-panel-arrangement] { --ws-mission-card-width: 540px; --ws-beside-card: calc((100vw - var(--ws-mission-card-width)) / 2 - 1.5rem); }
+.ws-row:has([data-mission-card='open']) [data-testid='map-degraded-alert'] { max-width: min(22rem, var(--ws-beside-card)); }
+.ws-row:has(.ws-side-right[data-mission-card='open']) [data-testid='map-degraded-alert'] { right: auto; left: 0.75rem; align-items: flex-start; }
+.ws-row:has([data-mission-card='open']) [data-testid='gpx-map-coverage-notice'] { max-width: min(24rem, var(--ws-beside-card)); -webkit-line-clamp: 4; }
+.ws-mission-body { display: contents; }
+.ws-mission-warnings:empty { display: none; }
 [data-testid='ws-mission-host'].ws-panel-section { position: relative; overflow-y: auto; }
-.ws-mission-card { position: absolute; left: 50%; top: calc(1.25rem + var(--ws-alarm-height, 0px)); z-index: 40; max-height: calc(100% - 2.5rem - var(--ws-alarm-height, 0px)); width: 540px; max-width: calc(100% - 1.5rem); transform: translateX(-50%); overflow-y: auto; border: 2px solid var(--ws-edge); background: var(--ws-bg); color: var(--ws-text); box-shadow: 0 24px 64px var(--ws-shadow); }
+.ws-mission-card { position: absolute; left: 50%; top: calc(1.25rem + var(--ws-alarm-height, 0px)); z-index: 40; max-height: calc(100% - 1.75rem - var(--ws-alarm-height, 0px) - var(--sar-coordinate-bar-height, 0px)); width: var(--ws-mission-card-width); max-width: calc(100% - 1.5rem); transform: translateX(-50%); overflow-y: auto; border: 2px solid var(--ws-edge); background: var(--ws-bg); color: var(--ws-text); box-shadow: 0 24px 64px var(--ws-shadow); }
+/* A cramped window (map-warning-row.ts) has no room beside the card. The map warnings and the GPX notice then take a row
+   of their own at the foot of the card, which ends above the map scale and the coordinate bar and starts below a
+   slimmer Maps button, itself below the line kept for a GPX problem. So nothing covers a reading, Maps, Convert or
+   another warning, and Maps never takes a click meant for the card. Archive dialogs open in the part above that row,
+   which always keeps room for a whole button: with even less height the warnings scroll in their row instead. */
+[data-panel-arrangement] { --ws-maps-row: 3.5rem; }
+[data-mission-card='cramped'] .ws-mission-card { display: flex; flex-direction: column; overflow: hidden; top: calc(var(--ws-maps-row) + var(--ws-alarm-height, 0px)); max-height: calc(100% - var(--ws-maps-row) - var(--ws-alarm-height, 0px) - var(--sar-coordinate-bar-height, 0px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - 0.5rem); }
+[data-mission-card='cramped'] .ws-mission-body { display: block; flex: 0 1000 auto; min-height: 3.5rem; overflow-y: auto; transform: translateZ(0); }
+[data-mission-card='cramped'] .ws-mission-warnings:not(:empty) { display: grid; flex: 0 1 auto; min-height: 0; overflow-y: auto; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 0.5rem; align-items: start; border-top: 2px solid var(--ws-line); padding: 0.375rem; }
+[data-panel-arrangement] .ws-mission-warnings > * { position: static; z-index: auto; max-width: none; max-height: min(6rem, 20vh); }
+.ws-mission-warnings > [data-testid='map-degraded-alert'] { align-items: stretch; }
+/* The whole notice, not its first two lines: it has room here, and scrolls if it needs more. */
+.ws-mission-warnings > [data-testid='gpx-map-coverage-notice'] { display: block; overflow-y: auto; }
+[data-mission-card='cramped'] .ws-mission-card [data-testid$='-overlay']:has(> [role='dialog']) { padding-block: 0.5rem; }
+[data-panel-arrangement] .ws-row:has([data-mission-card='cramped']) [data-testid='basemap-switcher'] { top: 1.25rem; padding: 0 0.25rem; }
+[data-panel-arrangement] .ws-row:has([data-mission-card='cramped']) [data-testid='basemap-switcher'] > button { padding-block: 0.125rem; }
+/* The readouts go side by side with their labels, and Convert beside the caption, so the bar leaves the card more room. */
+.ws-row:has([data-mission-card='cramped']) .sar-instrument-strip {
+  .sar-coordinate-grid { min-height: 0; }
+  .sar-coordinate-readouts { gap: 0.125rem 0.75rem; padding-block: 0.25rem; }
+  .sar-coordinate-readouts > div { flex-direction: row; align-items: baseline; gap: 0.375rem; line-height: 1.3; }
+  .sar-coordinate-value { margin-top: 0; font-size: 13px; line-height: 1.3; white-space: nowrap; }
+}
+@container (max-width: 480px) {
+  .ws-row:has([data-mission-card='cramped']) .sar-coordinate-grid { grid-template-columns: minmax(0, 1fr); }
+  .ws-row:has([data-mission-card='cramped']) .sar-coordinate-grid > * { grid-area: 1 / 1; }
+  .ws-row:has([data-mission-card='cramped']) [data-testid='coordinate-readout-owner'] { text-align: left; line-height: 1.9rem; }
+  .ws-row:has([data-mission-card='cramped']) .sar-coordinate-actions { align-self: start; justify-self: end; border: 0; padding: 0.125rem 0.5rem; }
+  .ws-row:has([data-mission-card='cramped']) .sar-coordinate-actions button { padding-block: 0.25rem; }
+}
+/* Too short for the card and the scale together: the scale is left out whole, never shown in part, until the card closes. */
+@media (max-height: 479.98px) {
+  [data-mission-card='cramped'] .ws-mission-card { max-height: calc(100% - var(--ws-maps-row) - var(--ws-alarm-height, 0px) - var(--sar-coordinate-bar-height, 0px) - 0.25rem); }
+  [data-mission-card='cramped'] .ws-mission-card [data-testid$='-overlay']:has(> [role='dialog']) { padding: 0; }
+  [data-mission-card='cramped'] .ws-mission-card [data-testid$='-overlay'] > [role='dialog'] { padding: 0.75rem; }
+  .ws-row:has([data-mission-card='cramped']) .sar-map-scale { display: none; }
+  /* The alarm keeps every word and its button, in less padding: at this zoom its letters are still drawn larger than usual. */
+  .ws-row:has([data-mission-card='cramped']) .ws-alarm { gap: 0.5rem; padding: 0.2rem 0.5rem; font-size: 13px; line-height: 1.25; }
+  .ws-row:has([data-mission-card='cramped']) .ws-alarm button { padding: 0.2rem 0.5rem; font-size: 13px; }
+}
+/* The archive dialogs are sized for the window but open inside the card: fit the card, so their top is never cut off. */
+.ws-mission-card [data-testid$='-overlay'] > [role='dialog'] { max-height: 100%; overflow-y: auto; }
 .ws-mission-close { position: absolute; right: 0.6rem; top: 0.6rem; z-index: 1; background: var(--ws-bg); }
 [data-panel-arrangement] [data-testid='mission-control'] { border: 0; background: transparent; box-shadow: none; }
 [data-panel-arrangement] [data-testid='mission-control'] .sar-section-label { font-size: 17px; letter-spacing: 0; text-transform: none; color: var(--ws-text); }
