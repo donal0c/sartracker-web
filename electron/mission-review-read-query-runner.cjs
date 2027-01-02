@@ -69,6 +69,7 @@ function runMissionReviewReadQueryInWorker(input) {
           auditEvents: message.auditEvents,
           breadcrumbCount: message.breadcrumbCount,
           correctionAuthorized: message.correctionAuthorized,
+          ...(message.finishKnownAt === undefined ? {} : { finishKnownAt: message.finishKnownAt }),
           workerThreadId: message.workerThreadId,
         }
         return
@@ -115,8 +116,15 @@ function isCompleteMessage(message, auditLimit) {
     message.auditEvents.length <= auditLimit &&
     Number.isSafeInteger(message.breadcrumbCount) &&
     message.breadcrumbCount >= 0 &&
-    typeof message.correctionAuthorized === 'boolean'
+    typeof message.correctionAuthorized === 'boolean' &&
+    (message.finishKnownAt === undefined || isCanonicalTimestamp(message.finishKnownAt))
   )
+}
+
+/** Accepts only the exact timestamp form the mission store writes. */
+function isCanonicalTimestamp(value) {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString() === value
 }
 
 /** Creates the stable cancellation error exposed to renderer generation fencing. */

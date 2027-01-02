@@ -288,6 +288,20 @@ describe('startMissionReviewRuntime', () => {
     expect(error).not.toMatch(/cleanup/iu)
   })
 
+  it('carries the moment a finish became known into the snapshot [audit V6]', async () => {
+    const applyRuntime = vi.fn()
+    const finishKnownAt = '2026-08-29T10:00:00.001Z'
+    const runtime = await startMissionReviewRuntime({
+      missionStore: createMissionReviewStoreStub({
+        readMissionReview: vi.fn().mockResolvedValue({ auditEvents: [], breadcrumbCount: 0, finishKnownAt }),
+      }),
+      layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) },
+      applyRuntime,
+    })
+    await runtime.load(FIRST_MISSION.id)
+    expect(applyRuntime.mock.calls.at(-1)?.[0]?.snapshot).toMatchObject({ finishKnownAt })
+  })
+
   it('keeps one review GPX projection page in renderer state and replaces it on demand [DON-274]', async () => {
     const listGpxImports = vi.fn().mockRejectedValue(new Error('unbounded API must not be called'))
     const listGpxImportPage = vi

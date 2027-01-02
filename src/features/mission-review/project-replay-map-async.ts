@@ -48,7 +48,7 @@ export function createReplayMapProjector(isCurrent: () => boolean) {
           && Object.values(event.data.inspection).every((batch) => batch instanceof Uint8Array && batch.byteLength > 0)))
         && Array.isArray(event.data.limitations)
         && event.data.limitations.every((entry) => entry && typeof entry.evidenceId === 'string'
-          && typeof entry.message === 'string' && ['object_not_projected', 'track_not_projected'].includes(entry.code)) && (event.data.bounds === null ||
+          && typeof entry.message === 'string' && ['object_not_projected', 'track_not_projected', 'conflicting_positions'].includes(entry.code)) && (event.data.bounds === null ||
         (Array.isArray(event.data.bounds) && event.data.bounds.length === 4 && event.data.bounds.every(Number.isFinite)))) resolve(event.data)
       else reject(new Error('Replay map worker returned invalid evidence.'))
     }

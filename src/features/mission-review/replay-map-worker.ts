@@ -1,8 +1,8 @@
 /// <reference lib="webworker" />
-import { projectReplayRemainder, projectReplayTracks, type ReplayProjectedCollection, type ReplayProjectionLimitation } from './replay-map-projection'
+import { projectReplayRemainder, projectReplayTracks, type ReplayLatestFixes, type ReplayProjectedCollection, type ReplayProjectionLimitation } from './replay-map-projection'
 import type { MissionReplayReadResult, MissionReplayTrackRecord } from '../../infrastructure/mission-store/tauri-mission-store'
 
-const latest = new Map<string, MissionReplayTrackRecord>()
+const latest: ReplayLatestFixes = new Map()
 const objects: MissionReplayReadResult['objects'][number][] = []
 const parts: Blob[] = []
 const inspection: Record<string, Uint8Array<ArrayBuffer>> = {}

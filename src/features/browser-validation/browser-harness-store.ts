@@ -1,5 +1,6 @@
 import { validAircraftHeading, verifyAircraftRecord } from '../../../shared/helicopter-record.mjs'
 import { normalizeLegacyRosterAttestation, readLegacyRosterAttestation, type LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
+import { REPLAY_LIFECYCLE_EVENT_TYPES, createClockReversalLimitation, reconstructReplayLifecycle } from '../../../shared/replay-lifecycle.mjs'
 import { normalizeMarkerGridReference, retainMarkerGridReference } from '../../../shared/marker-grid-reference.mjs'
 import type {
   AddPositionInput,
@@ -150,6 +151,9 @@ type BrowserDrawingVersion = {
   readonly state: BrowserDrawing | SearchArea
 }
 
+/** A harness event with its save time, which a typed mission start does not share. */
+type HarnessMissionEvent = MissionEvent & { readonly recorded_at?: string }
+
 type BrowserHarnessState = {
   readonly trackingHistoryReceipts?: readonly BrowserHistoryReceipt[]
   readonly missions: readonly Mission[]
@@ -169,7 +173,7 @@ type BrowserHarnessState = {
   readonly searchAreas: readonly SearchArea[]
   readonly searchAssignments: readonly SearchAssignment[]
   readonly searchPasses: readonly SearchPass[]
-  readonly missionEvents: readonly MissionEvent[]
+  readonly missionEvents: readonly HarnessMissionEvent[]
   readonly missionArchives: readonly MissionArchiveInfo[]
   readonly archiveCredentialDigests: Readonly<Record<string, BrowserArchiveCredentialDigests>>
   readonly openedPaths: readonly string[]
@@ -224,7 +228,7 @@ export type BrowserArchiveMissionSnapshot = {
   readonly searchAreas: readonly SearchArea[]
   readonly searchAssignments: readonly SearchAssignment[]
   readonly searchPasses: readonly SearchPass[]
-  readonly missionEvents: readonly MissionEvent[]
+  readonly missionEvents: readonly HarnessMissionEvent[]
 }
 
 type BrowserArchiveRecoveryIssuance = {
@@ -537,7 +541,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           name: input.name,
           notes: input.notes ?? null,
           start_time: startTime,
-        }),
+        }, undefined, input.start_time === undefined ? startTime : new Date().toISOString()),
         currentMissionId: mission.id,
         recoverableMissionId: null,
       }
@@ -3684,6 +3688,7 @@ export async function buildBrowserReplay(
   const allAvailableOutingIds = readBrowserEligibleReplayOutingIds(
     state, missionId, selectedTime,
   )
+  const missionState = readBrowserReplayLifecycle(state.missionEvents, missionId, selectedTime)
   const availableOutingIds = allAvailableOutingIds.slice(0, MAX_REPLAY_FILTER_PAGE_LIMIT)
   const availableOutingNextCursor = allAvailableOutingIds.length <= availableOutingIds.length
     ? null
@@ -3700,7 +3705,7 @@ export async function buildBrowserReplay(
     objectTypeCounts: {},
     objectCursor: String(objectOffset),
     nextObjectCursor: null,
-    missionLifecycle: readBrowserReplayLifecycle(state.missionEvents, missionId, selectedTime),
+    missionLifecycle: missionState.lifecycle,
     tracks,
     trackCursor: String(offset),
     previousCursor: offset === 0 || pageTracks.length === 0 ? null : encodeBrowserReplayTrackCursor(
@@ -3734,6 +3739,7 @@ export async function buildBrowserReplay(
         code: 'browser_harness_version_history_unavailable',
         message: 'Browser validation cannot claim historical mutable-object versions from operational SQLite.',
       },
+      ...missionState.limitations,
       ...(hasPositionGap ? [{
         code: 'gpx_position_gap',
         message: 'GPX gaps. Points with no fix or invalid coordinates were excluded. Do not assume the ground between positions was searched.',
@@ -3752,50 +3758,26 @@ export async function buildBrowserReplay(
   }
 }
 
-/** Reconstructs the browser-validation lifecycle state while retaining its transition evidence. */
+/** Reconstructs the lifecycle with the packaged rules. Harness events are kept in save order. */
 function readBrowserReplayLifecycle(
-  events: readonly MissionEvent[],
+  events: readonly HarnessMissionEvent[],
   missionId: string,
   selectedTime: string,
-): Exclude<MissionReplayReadResult['missionLifecycle'], undefined> {
-  const lifecycleEvents = new Set([
-    'mission_created',
-    'mission_paused',
-    'mission_resumed',
-    'mission_finished',
-    'mission_finalized',
-    'mission_unlocked',
-  ])
-  const latest = events
-    .map((event, index) => ({ event, index }))
-    .filter(({ event }) => event.mission_id === missionId
-      && lifecycleEvents.has(event.event_type)
-      && event.timestamp <= selectedTime)
-    .sort((left, right) => right.event.timestamp.localeCompare(left.event.timestamp)
-      || right.index - left.index)[0]?.event
-
-  return latest === undefined
-    ? null
-    : { ...latest, state: browserReplayLifecycleStateFromEventType(latest.event_type) }
-}
-
-/** Mirrors the packaged replay transition-to-state contract for browser UI conformance. */
-function browserReplayLifecycleStateFromEventType(
-  eventType: string,
-): NonNullable<MissionReplayReadResult['missionLifecycle']>['state'] {
-  switch (eventType) {
-    case 'mission_created':
-    case 'mission_resumed':
-      return 'active'
-    case 'mission_paused':
-      return 'paused'
-    case 'mission_finished':
-    case 'mission_unlocked':
-      return 'finished'
-    case 'mission_finalized':
-      return 'finalized'
-    default:
-      return 'unknown'
+): {
+  readonly lifecycle: Exclude<MissionReplayReadResult['missionLifecycle'], undefined>
+  readonly limitations: MissionReplayReadResult['limitations']
+} {
+  const lifecycleEvents = events
+    .filter((event) => event.mission_id === missionId && REPLAY_LIFECYCLE_EVENT_TYPES.includes(event.event_type))
+    .map((event) => ({ ...event, recorded_at: event.recorded_at ?? event.timestamp,
+      recording_completeness: event.recorded_at === undefined ? 'legacy_baseline' : 'complete' }))
+  const { event, states, reversals } = reconstructReplayLifecycle(lifecycleEvents, selectedTime)
+  return {
+    limitations: reversals.length === 0 ? [] : [createClockReversalLimitation(lifecycleEvents, reversals)],
+    lifecycle: event === null ? null : {
+      id: event.id, event_type: event.event_type, timestamp: event.timestamp, details_json: event.details_json,
+      ...(states.length === 1 ? { state: states[0]! } : { state: 'uncertain', possible_states: states }),
+    },
   }
 }
 
@@ -5759,13 +5741,14 @@ function isOnRecoveryHold(mission: Mission, events: readonly MissionEvent[]): bo
 }
 
 function appendEvent(
-  events: readonly MissionEvent[],
+  events: readonly HarnessMissionEvent[],
   missionId: string,
   eventType: string,
   timestamp: string,
   details: Record<string, unknown>,
   eventId?: string,
-): readonly MissionEvent[] {
+  recordedAt: string = timestamp,
+): readonly HarnessMissionEvent[] {
   return [
     ...events,
     {
@@ -5774,6 +5757,7 @@ function appendEvent(
       event_type: eventType,
       timestamp,
       details_json: JSON.stringify(details),
+      recorded_at: recordedAt,
     },
   ]
 }

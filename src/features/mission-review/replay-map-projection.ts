@@ -3,20 +3,25 @@ import type { MissionReplayReadResult, MissionReplayTrackRecord } from '../../in
 import type { Drawing, Marker } from '../../infrastructure/mission-store/tauri-mission-store'
 import { createDrawingFeatureCollection } from '../drawings/drawing-geojson'
 import { createMarkerFeatureCollection } from '../markers/marker-geojson'
+import { formatOperatorLocalTimestamp } from '../tracking/operator-time'
 
 type Track = Pick<MissionReplayTrackRecord, 'evidence_id' | 'source_type' | 'track_id' | 'lat' | 'lon' | 'effective_at'>
 type ReplayObject = Pick<MissionReplayReadResult['objects'][number], 'object_type' | 'object_id' | 'operation' | 'state'>
 
 export type ReplayProjectionLimitation = {
-  readonly code: 'object_not_projected' | 'track_not_projected'
+  readonly code: 'object_not_projected' | 'track_not_projected' | 'conflicting_positions'
   readonly evidenceId: string
   readonly message: string
 }
 export type ReplayProjectedCollection = FeatureCollection & { readonly limitations: readonly ReplayProjectionLimitation[] }
 
+/** One device's newest fix time and every different position reported for it. */
+type LatestFixes = { time: number; first: Track; others: Map<string, Track> | null }
+export type ReplayLatestFixes = Map<string, LatestFixes>
+
 /** Projects exact dated dots and retained object geometry; it never interpolates missing routes. */
 export function projectReplayMap(tracks: readonly Track[], objects: readonly ReplayObject[]): ReplayProjectedCollection {
-  const latest = new Map<string, Track>()
+  const latest: ReplayLatestFixes = new Map()
   const dots = projectReplayTracks(tracks, latest)
   const remainder = projectReplayRemainder(latest, objects)
   return { type: 'FeatureCollection', features: dots.features.concat(remainder.features),
@@ -24,10 +29,10 @@ export function projectReplayMap(tracks: readonly Track[], objects: readonly Rep
 }
 
 // The worker supplies one latest-fix map per projection across all its pages.
-const warnedAboutZero = new WeakSet<Map<string, Track>>()
+const warnedAboutZero = new WeakSet<ReplayLatestFixes>()
 
-/** Projects one batch, carrying only the last known valid fix per device across batches. */
-export function projectReplayTracks(tracks: readonly Track[], latest: Map<string, Track>): ReplayProjectedCollection {
+/** Projects one batch, carrying only the newest valid positions per device across batches. */
+export function projectReplayTracks(tracks: readonly Track[], latest: ReplayLatestFixes): ReplayProjectedCollection {
   const features: Feature[] = []
   const limitations: ReplayProjectionLimitation[] = []
   for (const track of tracks) {
@@ -46,21 +51,48 @@ export function projectReplayTracks(tracks: readonly Track[], latest: Map<string
     }
     features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [track.lon, track.lat] },
       properties: { category: track.source_type === 'gpx_point' ? 'gpx' : 'breadcrumbs', label: track.track_id, time: track.effective_at } })
-    if (track.source_type === 'traccar_fix') {
-      const previous = latest.get(track.track_id)
-      if (previous === undefined || Date.parse(previous.effective_at) < Date.parse(track.effective_at)) latest.set(track.track_id, track)
-    }
+    if (track.source_type === 'traccar_fix') keepNewestPositions(latest, track)
   }
   return { type: 'FeatureCollection', features, limitations }
 }
 
+/**
+ * Keeps every different position tied for a device's newest fix time. Neither
+ * receipt order nor distance says which is right, so neither may choose [audit V6].
+ */
+function keepNewestPositions(latest: ReplayLatestFixes, track: Track): void {
+  const time = Date.parse(track.effective_at)
+  const newest = latest.get(track.track_id)
+  if (newest === undefined) latest.set(track.track_id, { time, first: track, others: null })
+  else if (time > newest.time) {
+    newest.time = time
+    newest.first = track
+    newest.others = null
+  } else if (time === newest.time && (track.lat !== newest.first.lat || track.lon !== newest.first.lon)) {
+    newest.others ??= new Map()
+    const position = `${track.lat},${track.lon}`
+    if (!newest.others.has(position)) newest.others.set(position, track)
+  }
+}
+
+/** Marks one agreed position as last known, or every conflicting one without choosing between them. */
+function projectNewestPositions(newest: LatestFixes, features: Feature[], limitations: ReplayProjectionLimitation[]): void {
+  const tracks = newest.others === null ? [newest.first] : [newest.first, ...newest.others.values()]
+  const { track_id, effective_at } = newest.first
+  tracks.forEach((track, index) => features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [track.lon, track.lat] },
+    properties: { category: 'current', time: track.effective_at, label: tracks.length === 1
+      ? `${track_id} · last known at selected time`
+      : `${track_id} · conflicting position ${index + 1} of ${tracks.length}` } }))
+  if (tracks.length > 1) limitations.push({ code: 'conflicting_positions', evidenceId: track_id,
+    message: `${track_id} reported ${tracks.length.toLocaleString('en-IE')} different positions for the same time, ${formatOperatorLocalTimestamp(effective_at, { timeZone: 'Europe/Dublin' })}. ${tracks.length === 2 ? 'Both are marked. Neither' : 'All are marked. None'} is confirmed as the last known position. Check with the team.` })
+}
+
 /** Emits current markers once and keeps drawing deduplication global to the entire snapshot. */
-export function projectReplayRemainder(latest: ReadonlyMap<string, Track>, objects: readonly ReplayObject[]): ReplayProjectedCollection {
+export function projectReplayRemainder(latest: ReplayLatestFixes, objects: readonly ReplayObject[]): ReplayProjectedCollection {
   const features: Feature[] = []
   const limitations: ReplayProjectionLimitation[] = []
   const drawingGeometry = new Map<string, unknown>()
-  for (const track of latest.values()) features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [track.lon, track.lat] },
-    properties: { category: 'current', label: `${track.track_id} · last known at selected time`, time: track.effective_at } })
+  for (const newest of latest.values()) projectNewestPositions(newest, features, limitations)
   // Admit drawings before mirrored search-area records, but only deduplicate shapes actually drawn.
   const ordered = [...objects.filter((object) => object.object_type === 'drawing'),
     ...objects.filter((object) => object.object_type !== 'drawing')]

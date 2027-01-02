@@ -708,6 +708,8 @@ export type MissionReplayLifecycleState =
   | 'finished'
   | 'finalized'
   | 'unknown'
+  /** The recorded events prove this clock time happened in more than one state. */
+  | 'uncertain'
 
 export type MissionReplayReadResult = {
   readonly missionId: string
@@ -731,6 +733,8 @@ export type MissionReplayReadResult = {
   readonly missionLifecycle?: {
     /** Reconstructed mission state at the selected replay time. */
     readonly state: MissionReplayLifecycleState
+    /** Present only when the state is uncertain. */
+    readonly possible_states?: readonly string[]
     /** Transition evidence that established the reconstructed state. */
     readonly id: string
     readonly event_type: string
@@ -1002,6 +1006,8 @@ export type MissionReviewReadResult = {
   readonly breadcrumbCount: number
   /** Durable correction epoch, independent of the bounded audit-event page. */
   readonly correctionAuthorized?: boolean
+  /** First recorded moment the finish was both effective and saved, when known. */
+  readonly finishKnownAt?: string
 }
 
 export type CreateMissionInput = {

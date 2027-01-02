@@ -532,7 +532,7 @@ export function MissionReviewWorkspace() {
                     <MissionReplayTab
                       controller={controller}
                       key={snapshot.mission.id}
-                      missionEndTime={snapshot.mission.finish_time ?? new Date().toISOString()}
+                      missionEndTime={snapshot.finishKnownAt ?? snapshot.mission.finish_time ?? new Date().toISOString()}
                       replay={replay}
                     />
                   </Suspense>

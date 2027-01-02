@@ -95,3 +95,61 @@ describe('replay map projection [DON-215]', () => {
       .toEqual([expect.objectContaining({ code: 'track_not_projected', evidenceId: 'bad' })])
   })
 })
+
+describe('conflicting simultaneous positions [audit V6]', () => {
+  const fix = { evidence_id: 'first', source_type: 'traccar_fix' as const, track_id: 'alpha', lat: 52, lon: -9.7, effective_at: '2026-09-09T10:00:00.000Z' }
+  const other = { ...fix, evidence_id: 'second', lat: 52.01 }
+  const marked = (tracks: Parameters<typeof projectReplayMap>[0]) => {
+    const { features, limitations } = projectReplayMap(tracks, [])
+    return { limitations, breadcrumbs: features.filter((feature) => feature.properties?.category === 'breadcrumbs'),
+      current: features.filter((feature) => feature.properties?.category === 'current')
+        .map(({ geometry, properties }) => [(geometry as GeoJSON.Point).coordinates, properties?.label]) }
+  }
+
+  it.each([['first received first', [fix, other]], ['second received first', [other, fix]]])(
+    'marks every position tied for newest and endorses neither, %s', (_name, tracks) => {
+      const { current, breadcrumbs, limitations } = marked(tracks)
+      expect(breadcrumbs).toHaveLength(2)
+      expect(current.map(([coordinates]) => coordinates)).toEqual(expect.arrayContaining([[-9.7, 52], [-9.7, 52.01]]))
+      expect(current).toHaveLength(2)
+      for (const [, label] of current) expect(label).toMatch(/^alpha · conflicting position [12] of 2$/u)
+      expect(limitations).toEqual([{ code: 'conflicting_positions', evidenceId: 'alpha',
+        message: expect.stringMatching(/alpha reported 2 different positions for the same time.*(?:Neither|None)/u) }])
+    })
+
+  it('counts any coordinate difference, but not a repeat of the same place', () => {
+    expect(marked([fix, { ...other, lat: 52.0000001 }]).current).toHaveLength(2)
+    const repeated = marked([fix, { ...other, lat: fix.lat }])
+    expect(repeated.current).toEqual([[[-9.7, 52], 'alpha · last known at selected time']])
+    expect(repeated.limitations).toEqual([])
+    expect(marked([fix, other, { ...fix, evidence_id: 'third', lon: -9.8 }, fix]).current).toHaveLength(3)
+  })
+
+  it('compares instants, not text, and keeps devices separate', () => {
+    expect(marked([fix, { ...other, effective_at: '2026-09-09T10:00:00Z' }]).current).toHaveLength(2)
+    expect(marked([fix, { ...other, track_id: 'bravo' }]).limitations).toEqual([])
+  })
+
+  it('returns to one position after a later clear report, and ignores an older conflict', () => {
+    const later = { ...fix, evidence_id: 'later', lat: 52.02, effective_at: '2026-09-09T10:01:00.000Z' }
+    for (const tracks of [[fix, other, later], [later, fix, other]]) {
+      const { current, limitations } = marked(tracks)
+      expect(current).toEqual([[[-9.7, 52.02], 'alpha · last known at selected time']])
+      expect(limitations).toEqual([])
+    }
+  })
+
+  it('does not let a suspect or invalid report create or hide a conflict', () => {
+    const zero = { ...fix, evidence_id: 'zero', lat: 0, lon: 0 }
+    const invalid = { ...fix, evidence_id: 'bad', lat: NaN }
+    expect(marked([fix, zero, invalid]).current).toHaveLength(1)
+    expect(marked([zero, fix, invalid, other]).current).toHaveLength(2)
+  })
+
+  it('keeps every one of a dense set of tied positions without quadratic work', () => {
+    const dense = Array.from({ length: 50_000 }, (_, index) => ({ ...fix, evidence_id: String(index), lon: -9 - index / 100_000 }))
+    const { current, limitations } = marked(dense)
+    expect(current).toHaveLength(50_000)
+    expect(limitations).toHaveLength(1)
+  }, 5_000)
+})
