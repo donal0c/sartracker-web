@@ -3,6 +3,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { useFocusModeStore } from '../../features/focus-mode/focus-mode-store'
 import type { PanelArrangement } from '../../features/workspace/panel-arrangement'
 import { MODAL_BACKGROUND_ATTRIBUTE } from '../workspace-overlay'
+import { MapWarningRowContext } from './map-warning-row'
 import { useWorkspacePanels } from './use-workspace-panels'
 
 /** CSS variable holding where the top bar and alarms end; docked overlays start there. */
@@ -90,7 +91,7 @@ export function SimplifiedWorkspace(props: {
         <div className="contents" {...{ [MODAL_BACKGROUND_ATTRIBUTE]: '' }}>{panels.side}</div>
         <section className={`ws-map-area relative flex-1 overflow-hidden ${panels.slotSide === 'left' ? 'order-2' : '-order-1'}`}>
           <div className="contents" {...{ [MODAL_BACKGROUND_ATTRIBUTE]: '' }}>
-            {props.map}
+            <MapWarningRowContext.Provider value={panels.mapWarningRow}>{props.map}</MapWarningRowContext.Provider>
             {panels.overMap}
           </div>
           <div className="ws-alarm-slot" ref={alarmRef}>{panels.alarm}</div>
